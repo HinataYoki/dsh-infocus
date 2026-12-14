@@ -4,7 +4,7 @@
 
 InFocus is a DeepSeek Harness plugin for AI coding agents. Its **InFocus (PTC)** preset shares file reads, condenses tool output, and supports context search, multi-file edits and post-edit verification.
 
-[安装 0.1.1](#安装) · [npm](https://www.npmjs.com/package/dsh-infocus/v/0.1.1) · [离线安装包](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz) · [插件横评](#benchmark) · [工具用法](#四个辅助工具) · [原理与限制](#原理与限制)
+[下载 0.1.1 安装包](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz) · [安装方法](#安装) · [发布说明](https://github.com/HinataYoki/dsh-infocus/releases/tag/v0.1.1) · [插件横评](#benchmark) · [工具用法](#四个辅助工具) · [原理与限制](#原理与限制)
 
 ## 0.1.1 实测
 
@@ -38,7 +38,13 @@ InFocus is a DeepSeek Harness plugin for AI coding agents. Its **InFocus (PTC)**
 
 ### 插件管理器
 
-在支持[按包名安装的 Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-plugin-manager/README.md) 中，打开「插件」→「添加插件」，输入 **`dsh-infocus@0.1.1`**。安装并启用后，在预设列表中选中 **InFocus (PTC)**。插件不会更改默认模型、思考等级或会话请求上限。若注册表暂时查不到这个版本，可使用下方的离线安装包。
+0.1.1 目前通过 GitHub Release 分发，暂未发布到 npm。在支持[安装压缩包的 Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-plugin-manager/README.md) 中，打开「插件」→「添加插件」，粘贴以下地址。
+
+```text
+https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz
+```
+
+安装并启用后，在预设列表中选中 **InFocus (PTC)**。插件不会更改默认模型、思考等级或会话请求上限。
 
 ### Windows 命令行
 
@@ -46,18 +52,22 @@ InFocus is a DeepSeek Harness plugin for AI coding agents. Its **InFocus (PTC)**
 
 ```powershell
 $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $cli plugin --profile desktop add dsh-infocus@0.1.1
+& $cli plugin --profile desktop add https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz
 ```
 
 <details>
 <summary>离线安装与 SHA-256 校验</summary>
 
-从 [GitHub Release](https://github.com/HinataYoki/dsh-infocus/releases/tag/v0.1.1) 下载 `dsh-infocus-0.1.1.tgz`。在下载目录打开 PowerShell 7，将第一条命令的结果与 Release 的 `SHA256SUMS.txt` 核对，一致后再安装。
+下载 [dsh-infocus-0.1.1.tgz](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz)。在下载目录打开 PowerShell 7，核对 [SHA-256 校验值](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/SHA256SUMS.txt) 后安装。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\dsh-infocus-0.1.1.tgz
-$cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $cli plugin --profile desktop add (Resolve-Path .\dsh-infocus-0.1.1.tgz).Path --offline
+$file = (Resolve-Path .\dsh-infocus-0.1.1.tgz).Path
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne '9fa080ce6eed44ff9d086e45447e161bdf94198d5f6b1c357be1dc64ff387ce4') {
+    throw '安装包校验失败，请重新下载。'
+} else {
+    $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
+    & $cli plugin --profile desktop add $file --offline
+}
 ```
 
 </details>

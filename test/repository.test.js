@@ -27,9 +27,9 @@ test('the package contains the runtime, bundle entry, user guide and license', a
 test('installation instructions and relative links work in the distributed package', async () => {
   const guide = await read('README.md')
   const repo = manifest.repository.url.replace(/^git\+/, '').replace(/\.git$/, '')
-  assert.ok(guide.includes(`${repo}/releases/download/v${manifest.version}/${manifest.name}-${manifest.version}.tgz`))
-  assert.ok(guide.includes(`plugin --profile desktop add ${manifest.name}@${manifest.version}`))
-  assert.ok(guide.includes(`https://www.npmjs.com/package/${manifest.name}/v/${manifest.version}`))
+  const asset = `${repo}/releases/download/v${manifest.version}/${manifest.name}-${manifest.version}.tgz`
+  assert.ok(guide.includes(`plugin --profile desktop add ${asset}`))
+  assert.ok(guide.includes('plugin --profile desktop add $file --offline'))
   for (const [, link] of guide.matchAll(/\]\(([^)]+)\)/g)) {
     if (/^(?:https?:|#)/.test(link)) continue
     assert.ok(manifest.files.includes(link), `Missing from package: ${link}`)
