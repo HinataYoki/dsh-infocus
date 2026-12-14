@@ -11,6 +11,7 @@ const upstreamUrl = new URL('../src/upstream.js', import.meta.url).href
 const readsUrl = new URL('../src/reads.js', import.meta.url).href
 const guidanceUrl = new URL('../src/guidance.js', import.meta.url).href
 const sdkUrl = new URL('../src/sdk.js', import.meta.url).href
+const codeUrl = new URL('../src/code-tools.js', import.meta.url).href
 const fullTools = { compactTools: false }
 
 function preset(plugins, disabled = false) {
@@ -77,7 +78,8 @@ test('focus_ptc clones the registry and shell graph while adding only scoped rea
   const [definition] = subject.definitions
   assert.equal(definition.id, 'focus_ptc')
   assert.equal(definition.name, 'InFocus (PTC)')
-  assert.equal(definition.plugins.length, official.length + 2)
+  assert.equal(definition.description, '基于官方 PTC 工具，提供共享读取与精简结果，帮助模型专注完成任务。')
+  assert.equal(definition.plugins.length, official.length + 3)
   assert.deepEqual(definition.plugins[0], registry)
   assert.notEqual(definition.plugins[0], registry)
 
@@ -92,15 +94,16 @@ test('focus_ptc clones the registry and shell graph while adding only scoped rea
   assert.equal(wrapper.config[1].group, true)
   assert.deepEqual(wrapper.config[1].isolate, { fs: true })
   assert.deepEqual(wrapper.config[1].config, [
-    { name: readsUrl },
+    { name: readsUrl, config: { outputDenoise: true, executionCompat: true } },
     files,
   ])
   assert.notEqual(wrapper.config[1].config[1], files)
-  assert.deepEqual(definition.plugins.slice(2, -2), [shell, delegation])
+  assert.deepEqual(definition.plugins.slice(2, -3), [shell, delegation])
+  assert.deepEqual(definition.plugins.at(-3), { name: codeUrl, config: { search: false, patch: true } })
   assert.notEqual(definition.plugins[2], shell)
   assert.notEqual(definition.plugins[2].disabled, shell.disabled)
   assert.deepEqual(definition.plugins.at(-2), { name: guidanceUrl })
-  assert.deepEqual(definition.plugins.at(-1), { name: presentationUrl })
+  assert.deepEqual(definition.plugins.at(-1), { name: presentationUrl, config: { outputDenoise: true } })
 })
 
 test('focus_ptc leaves fs rows unwrapped when absent, disabled, isolated or read-disabled', async () => {
@@ -134,7 +137,7 @@ test('focus_ptc leaves fs rows unwrapped when absent, disabled, isolated or read
       ...official,
       { name: sdkUrl },
       { name: guidanceUrl },
-      { name: presentationUrl },
+      { name: presentationUrl, config: { outputDenoise: true } },
     ], label)
     assert.equal(definition.plugins.some(plugin => plugin.isolate?.infocusUpstream), false, label)
   }
@@ -154,11 +157,11 @@ test('only known optional rows are disabled and the official registry stays inta
     registry, { ...schedule, disabled: true }, { ...manager, disabled: true }, ...others,
     { name: sdkUrl },
     { name: guidanceUrl },
-    { name: presentationUrl },
+    { name: presentationUrl, config: { outputDenoise: true } },
   ])
   assert.deepEqual(subject.definitions[1].plugins, [
     registry, schedule, manager, ...others,
-    { name: guidanceUrl }, { name: presentationUrl },
+    { name: guidanceUrl }, { name: presentationUrl, config: { outputDenoise: true } },
   ])
   assert.deepEqual(official, before)
 })
@@ -170,7 +173,7 @@ test('focus_ptc always publishes one fixed run_code prompt', async () => {
   teach({ systemPrompt: { getSectionOrder: () => 500, section: section => sections.push(section) } })
   assert.deepEqual(subject.definitions[0].plugins.slice(-2), [
     { name: guidanceUrl },
-    { name: presentationUrl },
+    { name: presentationUrl, config: { outputDenoise: true } },
   ])
   assert.equal(sections.length, 1)
   const [section] = sections
@@ -181,6 +184,17 @@ test('focus_ptc always publishes one fixed run_code prompt', async () => {
   assert.match(guidance, /stop on gaps, stalled reads or truncated lines/)
   assert.match(guidance, /Check all requirements together.*Reuse unchanged inputs and passing checks/)
   assert.match(guidance, /Stop on ambiguity or partial effects.*deliver immediately/)
+  assert.doesNotMatch(guidance, /deepseek|glm|\d+\s*(turns?|attempts?|requests?)|batch_read|plan_rename|tools\.change/i)
+})
+
+test('code tools stay local to enabled file tools, with a separate opt-out', async () => {
+  const rows = [{ name: registryName }, { name: filesName }, { name: '@deepseek-ai/dsh-tool-fs-search' }]
+  const subject = fixture([preset(rows)])
+  await registerPreset(subject.ctx)
+  await registerPreset(subject.ctx, { codeTools: false })
+  assert.deepEqual(subject.definitions[0].plugins.find(row => row.name === codeUrl), { name: codeUrl, config: { search: true, patch: true } })
+  assert.ok(!subject.definitions[1].plugins.some(row => row.name === codeUrl))
+  await assert.rejects(registerPreset(subject.ctx, { codeTools: 1 }), TypeError)
 })
 
 test('invalid settings cannot silently alter a preset', async () => {
@@ -239,4 +253,19 @@ test('focus_ptc publishes nothing when the PTC preset or registry is disabled, m
     assert.equal(subject.warnings.length, 1, label)
     assert.match(subject.warnings[0], /official PTC/, label)
   }
+})
+
+test('execution compatibility, advanced tools and extra output processing are independent', async () => {
+  const subject = fixture([preset([{ name: registryName }, { name: filesName }])])
+  for (const executionCompat of [false, true]) for (const codeTools of [false, true]) for (const outputDenoise of [false, true]) {
+    await registerPreset(subject.ctx, { executionCompat, codeTools, outputDenoise })
+    const rows = subject.definitions.at(-1).plugins
+    const reads = rows.find(r => r.name === 'cordis:group').config[1].config[0]
+    assert.equal(reads.config?.executionCompat ?? true, executionCompat)
+    assert.equal(reads.config?.outputDenoise ?? false, outputDenoise)
+    assert.equal(rows.some(r => r.name === codeUrl), codeTools)
+    assert.equal(rows.at(-1).config?.outputDenoise ?? false, outputDenoise)
+    assert.equal(rows.find(r => r.name === sdkUrl).config, undefined)
+  }
+  for (const key of ['executionCompat', 'outputDenoise']) await assert.rejects(registerPreset(subject.ctx, { [key]: 'false' }), TypeError)
 })

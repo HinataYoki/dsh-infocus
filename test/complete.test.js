@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createReadLayer } from '../src/reads.js'
 import { fileBytes } from '../src/complete.js'
+import { apply } from '../src/hooks.js'
 
 const target = { targetKey: 'local:table', displayPath: 'table' }
 const line = (number, text) => ({ number, text })
@@ -45,6 +46,8 @@ function setup(t, text, options = {}) {
   }
   const root = { pipeline, binding: () => definition }
   const layer = createReadLayer(files, { selectRoot: () => root })
+  let post
+  apply({ on: (_, handler) => { post = handler } }, { outputDenoise: true })
   t.after(layer.dispose)
   function read(data = first, args = {}, override = {}) {
     const exec = {
@@ -59,10 +62,13 @@ function setup(t, text, options = {}) {
         if (!options.stream) await layer.fs.readText(target, exec.signal)
       }
       return result
+    }).then(async outcome => {
+      await post(exec, outcome, () => ({ kind: 'accept' }))
+      return outcome
     })
   }
-  const preview = (text, decision, token = parent.token) => layer.preview({ name: 'run_code', token },
-    { content: [{ type: 'text', text }] }, () => decision)
+  const preview = (text, decision, token = parent.token) => post({ name: 'run_code', token },
+    { value: { logs: [text] }, content: [{ type: 'text', text }] }, () => decision)
   return { read, controller, counts, preview }
 }
 

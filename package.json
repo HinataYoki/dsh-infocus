@@ -1,6 +1,6 @@
 {
   "name": "dsh-infocus",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "description": "A focused PTC preset for DeepSeek Harness with concise guidance, shared reads and compact tool output",
   "type": "module",

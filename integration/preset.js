@@ -15,7 +15,7 @@ function meteredFiles(files) {
       const info = await files.stat(target, signal)
       if (counters && basename(target.displayPath) === 'long.txt') {
         if (++counters.stats === 2) counters.ready.resolve()
-        await counters.ready.promise
+        if (counters.parallel) await counters.ready.promise
       }
       return info
     },
@@ -36,8 +36,8 @@ function meteredFiles(files) {
         return typeof value === 'function' ? value.bind(files) : value
       },
     }),
-    async count(action) {
-      counters = { stats: 0, reads: 0, ready: Promise.withResolvers() }
+    async count(action, parallel = true) {
+      counters = { parallel, stats: 0, reads: 0, ready: Promise.withResolvers() }
       const timeout = setTimeout(() => counters.ready.reject(new Error(`Expected two concurrent stat calls, got ${counters.stats}`)), 5000)
       try {
         await Promise.all([action(), counters.ready.promise])
@@ -66,7 +66,7 @@ async function boot(ctx, load, workspace, pluginUrl, config) {
     ['cordis-plugin-loader'], ['dsh-system-prompt'], ['dsh-tools'],
     ['dsh-sandbox-policy', { mode: 'workspace-write', workspaceRoot: workspace }],
     ['dsh-fs-sandbox'], ['dsh-working-directory'], ['dsh-fs-observation-policy'],
-    ['dsh-subprocess-local'], ['dsh-sandbox-local'], ['dsh-shell-env'], ['dsh-ptc-runtime-node'],
+    ['dsh-subprocess-local'], ['dsh-sandbox-local'], ['dsh-shell-env'], ['dsh-pwsh-sandbox'], ['dsh-ptc-runtime-node'],
     ['dsh-agent-preset-registry', { default: 'ptc' }],
   ]) {
     const service = await load(name)
@@ -81,6 +81,7 @@ async function boot(ctx, load, workspace, pluginUrl, config) {
   function preset(id, registry) {
     const plugins = [
       { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs', config: config ? { readStreamMinSize: 64000 } : {} },
+      { id: 'tool-pwsh', name: '@deepseek-ai/dsh-tool-pwsh' },
       { id: 'tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: true } },
       { id: 'tool-search', name: '@deepseek-ai/dsh-tool-fs-search', config: { sampleOverCapGlobResults: false } },
       { id: 'registry', name: `@deepseek-ai/dsh-tool-registry-${registry}` },
@@ -145,9 +146,19 @@ async function verify(ctx, load, workspace, meter, config) {
       else assert.deepEqual(prompt, previousPrompts.get(scope))
       if (scope === parent) parentPrompt = prompt
       if (scope === child) assert.deepEqual(prompt, parentPrompt)
+      for (const name of ['outline', 'search_context', 'batch_read', 'plan_rename', 'rename', 'change']) {
+        assert.equal(sdk.split('  ' + name + ': ').length - 1, scope === official || config?.codeTools === false ? 0 : 2)
+      }
+      const added = /^(?:  \/\*\* [^\n]* \*\/\n)?  (?:outline|search_context|batch_read|plan_rename|rename|change): (?:\{\n[\s\S]*?^  \}|\{[^\n]*\}|ToolOutputMap\["\w+"\]);\n/gm
       const common = prompt.filter(([name]) => name !== 'infocus:guidance')
+        .map(([key, text]) => [key, key === 'tools:sdk' ? text.replace(added, '') : text])
       baseline ??= common
       const compact = scope !== official && config?.compactTools !== false
+      assert.equal(sdk.includes('rename: ToolOutputMap["change"]'), compact && config?.codeTools !== false)
+      assert.equal(sdk.includes('For multiple local files prefer batch_read'), compact && !!config?.toolHints)
+      assert.equal(sdk.includes('For surrounding lines prefer search_context'), compact && !!config?.toolHints)
+      assert.equal(sdk.includes('For multi-file identifier replacement use rename'), compact && !!config?.toolHints)
+      assert.equal(sdk.includes('Batch literal edits and tests with change'), compact && !!config?.toolHints)
       assert.equal(sdk.includes('Record and update a task list'), !compact)
       assert.ok(sdk.includes('The COMPLETE task list'))
       const withoutNotes = rows => rows.map(([key, text]) => [key, key === 'tools:sdk' ? text.replace(/^  \/\*\* .* \*\/\n/gm, '') : text])
@@ -183,6 +194,104 @@ async function verify(ctx, load, workspace, meter, config) {
 
   const rows = Array.from({ length: 500 }, (_, index) => `record-${index + 1} ${'details '.repeat(4)}end`)
   await writeFile(join(workspace, 'long.txt'), rows.join('\n'))
+  const source = ['// preamble', 'export class Example {', '  show() {', '    return "Needle"', '  }', '}', '// Needle', '// end']
+  await writeFile(join(workspace,'compat.js'), 'function one() {\nfooLegacy\n}\n')
+  const fix = "await tools.read({file_path:'compat.js'});await tools.apply_patch({input:'*** Begin Patch\\n*** Update File: compat.js\\n@@\\n-fooLegacy\\n+foo\\n}\\n*** End of Patch'})"
+  await run(locked, fix, /denied|read-only|sandbox|permission/i)
+  await run(parent, fix)
+  assert.equal(await readFile(join(workspace,'compat.js'),'utf8'),'function one() {\nfoo\n}\n')
+  assert.match(await run(parent, "const g=await tools.grep({path:'compat.js',pattern:'foo(?!Legacy|Async)'});inspect('found',g.matches.length)"),/found 1/)
+  if (config?.codeTools !== false) {
+    assert.match(await run(parent, "const b=await tools.batch_read({paths:['compat.js'],strings:true});inspect(b.files[0].lines.join('|'))"),/foo\|/)
+    const renameFiles = ['first.js', 'second.js']
+    for (const path of renameFiles) await writeFile(join(workspace, path), 'const demo = demoLegacy()\nexport { demo }\n')
+    const plan = "const paths=['first.js','second.js'];const p=await tools.plan_rename({paths,from:'demo',to:'renamed',expected_count:4});"
+    assert.match(await run(parent, "const p=await tools.plan_rename({path:'.',include:'*.js',from:'demo',to:'renamed',expected_count:4});inspect('scoped',p.total,p.changes.length)"), /scoped 4 2/)
+    await run(parent, plan + 'inspect(p)')
+    assert.match(await readFile(join(workspace, 'first.js'), 'utf8'), /const demo =/)
+    await run(locked, plan + 'await tools.apply_patch({input:p.input})', /denied|read-only|sandbox|permission/i)
+    const changed = await run(parent, plan + "await tools.apply_patch({input:p.input}); const r=await tools.batch_read({paths});inspect(r.files.map(f=>f.lines[1].text).join('|'))")
+    assert.match(changed, /export \{ renamed \}\|export \{ renamed \}/)
+    for (const path of renameFiles) assert.equal(await readFile(join(workspace, path), 'utf8'), 'const renamed = demoLegacy()\nexport { renamed }\n')
+    const folderName = 'rename-scope'
+    await mkdir(join(workspace, folderName), { recursive: true })
+    for (const path of renameFiles) await writeFile(join(workspace, folderName, path), 'const active = activeLegacy()\n')
+    const change = "inspect(await tools.rename({path:'rename-scope',from:'active',to:'current',apply:true,expected_count:2}))"
+    assert.match(await run(parent, "inspect(await tools.rename({paths:['rename-scope'],from:'active',to:'current'}))"), /Preview only/)
+    await run(locked, change, /read-only|denied|sandbox|permission/i)
+    const denyPatch = ctx.tools.guard(exec => exec.name === 'apply_patch' ? 'nested patch denied' : undefined)
+    try {
+      await run(parent, change, /nested patch denied/)
+    } finally {
+      denyPatch()
+    }
+    for (const path of renameFiles) assert.equal(await readFile(join(workspace, folderName, path), 'utf8'), 'const active = activeLegacy()\n')
+    assert.match(await run(parent, change), /Text verified in 2 candidate files/)
+    for (const path of renameFiles) assert.equal(await readFile(join(workspace, folderName, path), 'utf8'), 'const current = activeLegacy()\n')
+    const literal = "const edits=[{path:'rename-scope/first.js',from:'activeLegacy()',to:'42'}];"
+    assert.match(await run(parent, literal + "inspect(await tools.change({edits}))"), /Preview only/)
+    assert.match(await run(parent, literal + "inspect(await tools.change({edits,apply:true,test:'Write-Output 42'}))"), /Reused plan[\s\S]*passed .*exit 0/)
+    assert.equal(await readFile(join(workspace, folderName, 'first.js'), 'utf8'), 'const current = 42\n')
+    await writeFile(join(workspace, 'receipt.txt'), 'old')
+    const receipt = await run(parent, "await tools.change({edits:[{path:'receipt.txt',from:'old',to:'new'}],apply:true,test:'Write-Output verified42'})")
+    assert.match(receipt, /verified42/)
+    const denyTest = ctx.tools.guard(exec => exec.name === 'pwsh' ? 'nested test denied' : undefined)
+    try {
+      assert.match(await run(parent, literal.replace('first.js', 'second.js') +
+        "inspect(await tools.change({edits,apply:true,test:'Write-Output 42'}))"), /test_error[\s\S]*nested test denied/)
+    } finally {
+      denyTest()
+    }
+    assert.equal(await readFile(join(workspace, folderName, 'second.js'), 'utf8'), 'const current = 42\n')
+    await writeFile(join(workspace, 'example.ts'), source.join('\r\n'))
+    const outline = await run(parent, "const r = await tools.outline({file_path:'example.ts'}); inspect(r); inspect('positions',r.entries.map(l=>l.number).join(','))")
+    assert.match(outline, /positions 2,3/)
+    const search = "const r = await tools.search_context({pattern:'Needle',path:'example.ts'}); inspect(r); inspect('selected',r.total,r.windows.length,r.windows[0].hits.join(','))"
+    assert.match(await run(parent, search), /selected 2 1 4,7/)
+    const guard = ctx.tools.guard(exec => exec.name === 'read' && exec.arguments.file_path.endsWith('example.ts') ? 'blocked nested read' : undefined)
+    try {
+      await run(parent, search, /blocked nested read/)
+      await run(parent, "await tools.batch_read({paths:['first.js','example.ts']})", /blocked nested read/)
+      await run(parent, "await tools.outline({file_path:'example.ts'})", /blocked nested read/)
+    } finally {
+      guard()
+    }
+  }
+  if (config?.outputDenoise !== false) {
+    const repeated = await run(parent, "const r=await tools.read({file_path:'long.txt'}); for (let i=0;i<8;i++) inspect(r); inspect('sum',r.lines.length)")
+    assert.match(repeated, /7 repeated file preview omitted/)
+    assert.match(repeated, /sum 500/)
+    assert.ok(Buffer.byteLength(repeated) < 4300)
+    const direct = await run(parent, "const r=await tools.read({file_path:'long.txt'}); inspect(r.lines); inspect(r.lines.map(l=>l.text).join('\\n')); inspect('sum',r.lines.length)")
+    assert.match(direct, /lines array omitted/)
+    assert.match(direct, /file echo omitted/)
+    assert.match(direct, /sum 500/)
+    assert.ok(Buffer.byteLength(direct) < 8300)
+    const numbered = await run(parent, "const r=await tools.read({file_path:'long.txt'}); inspect(r.lines.map(l=>l.number+': '+l.text).join('\\n')); inspect('count',r.lines.length)")
+    assert.match(numbered, /numbered file omitted[\s\S]*500: record-500[\s\S]*count 500/)
+    const passes = await run(parent, `const r=await tools.pwsh({description:'Produce test records',command:'1..100 | ForEach-Object { "ok $_ - test" }; "result=42"'}); inspect(r.stdout.text)`)
+    assert.match(passes, /98 passing tests omitted[\s\S]*result=42/)
+    for (let i = 0; i < 8; i++) await writeFile(join(workspace, 'copy' + i + '.txt'), rows.join('\n'))
+    const batch = await run(parent, "const b=await tools.batch_read({paths:Array.from({length:8},(_,i)=>'copy'+i+'.txt')});for(const f of b.files) inspect('===== '+f.path+' =====\\n'+f.lines.map(l=>l.text).join('\\n'));inspect('total',b.files.reduce((n,f)=>n+f.lines.length,0))")
+    assert.match(batch, /file echo omitted/)
+    assert.match(batch, /total 4000/)
+    assert.ok(Buffer.byteLength(batch) <= 12 * 1024 + 80)
+    const joined = await run(parent, "for(let i=0;i<8;i++){const f=await tools.read({file_path:'copy'+i+'.txt'});inspect(f.path,f.lines.map(l=>l.text).join('\\n'))}")
+    assert.match(joined, /file echo omitted/)
+    assert.ok(Buffer.byteLength(joined) <= 12 * 1024 + 80)
+    const receiptJson = await run(parent, "const r=await tools.read({file_path:'copy0.txt'});const p=await tools.apply_patch({input:'*** Begin Patch\\n*** Update File: copy0.txt\\n@@\\n-'+r.lines[10].text+'\\n+replacement\\n*** End Patch'});inspect(JSON.stringify(p,null,2))")
+    assert.match(receiptJson, /textDelta/)
+    assert.match(receiptJson, /replacement/)
+    assert.ok(Buffer.byteLength(receiptJson) < 2048)
+    const many = await run(parent, "for(let i=0;i<8;i++) inspect(await tools.read({file_path:'copy'+i+'.txt'}))")
+    assert.ok(Buffer.byteLength(many) <= 12 * 1024 + 80)
+    for (let i=0;i<8;i++) assert.ok(many.includes('copy'+i+'.txt'))
+    console.log('Passed outlines, merged search windows, nested read guards, file echoes and program output budget.')
+  } else {
+    const numbered = await run(parent, "const r=await tools.read({file_path:'long.txt'}); inspect(r.lines.map(l=>l.number+': '+l.text).join('\\n')); inspect('count',r.lines.length)")
+    assert.ok(numbered.includes('250: '+rows[249]) && numbered.includes('count 500'))
+    assert.doesNotMatch(numbered, /numbered file omitted/)
+  }
   await run(parent, `inspect(await tools.todo_write({todos:[{content:'Check files',status:'in_progress'}]}))`)
   for (const scope of [parent, child, official, parent]) {
     const { sections } = await ctx.systemPrompt.assemble({ scope, toolStep: capture(scope) })
@@ -209,6 +318,14 @@ async function verify(ctx, load, workspace, meter, config) {
     assert.deepEqual(counts, { stats: 2, reads: scope === official ? 2 : 1 })
   }
 
+  const sequential = await meter.count(async () => {
+    const second = config?.codeTools === false
+      ? "const b=await tools.read({file_path:'long.txt',offset:51,limit:1}); inspect(b.lines[0].text)"
+      : "const b=await tools.batch_read({paths:['long.txt']}); inspect(b.files[0].lines[50].text)"
+    const selected = await run(parent, "await tools.read({file_path:'long.txt',offset:1,limit:1}); " + second)
+    assert.ok(selected.includes(rows[50]))
+  }, false)
+  assert.deepEqual(sequential, { stats: 2, reads: 1 })
   const table = ['id,value', ...Array.from({ length: 8000 }, (_, i) => `${i + 1},${i + 1}`)]
   await writeFile(join(workspace, 'data.csv'), table.join('\r\n') + '\r\n')
   const readTable = `const r = await tools.read({file_path:'data.csv'})`
@@ -316,7 +433,7 @@ export async function verifyHost(project, pluginUrl) {
     await mkdir(process.env.DSH_HOME)
     await mkdir(workspace)
     const { Context } = await load('cordis')
-    for (const config of [undefined, { compactTools: false }]) {
+    for (const config of [undefined, { compactTools: false }, { codeTools: false, outputDenoise: false }, { outputDenoise: false }, { toolHints: true, outputDenoise: true }]) {
       const ctx = new Context()
       ctx.baseUrl = pathToFileURL(project + sep).href
       try {

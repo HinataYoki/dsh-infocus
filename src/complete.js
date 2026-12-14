@@ -29,7 +29,7 @@ function previewEcho(budget, block) {
   return { ...block, text: `${bytes.toString('utf8', 0, start)}\n[InFocus: ${end - start} bytes of file echo omitted]\n${bytes.toString('utf8', end)}` }
 }
 
-function truncated(line) {
+export function truncated(line) {
   const match = clipped.exec(line.text)
   return match && match.index === Number(match[1]) ? match : undefined
 }
@@ -76,7 +76,7 @@ async function fromPages(value, page, signal, size) {
   return lines
 }
 
-export function createCompletion(files, pageReader) {
+export function createCompletion(files, pageReader, previewEchoes = true) {
   // A host execution token is unique to one run_code, including its concurrent reads.
   const budgets = new WeakMap()
   async function preview(exec, result, next) {
@@ -120,10 +120,10 @@ export function createCompletion(files, pageReader) {
     const current = await files.stat(target, signal)
     signal.throwIfAborted()
     if (current?.type !== 'file' || current.version !== version || current.size !== size) incomplete('file changed')
-    rememberEcho(budget, lines)
+    if (previewEchoes) rememberEcho(budget, lines)
     return { ...result, value: { ...value, lines } }
   }
-  return { complete, preview }
+  return { complete, preview, release: token => budgets.delete(token) }
 }
 
 // Only use a live PTC binding with the same definition. Each continuation must pass

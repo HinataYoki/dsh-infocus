@@ -163,3 +163,27 @@ test('a next failure propagates unchanged after one call', async () => {
   )
   assert.equal(calls, 1)
 })
+
+test('default presentation leaves program output intact and enhanced mode preserves selected evidence', async () => {
+  const lines = Array.from({ length: 500 }, (_, i) => ({ number: i + 1, text: 'record-' + i + ' data item' }))
+  const value = { path: 'records.txt', offset: 1, totalLines: lines.length, lines }
+  const numbered = lines.map(l => l.number + ': ' + l.text).join('\n') + '\n'
+  const selected = 'selected ' + lines[250].text + '\n'
+  for (const options of [undefined, { outputDenoise: false }, { outputDenoise: true }]) {
+    const handler = install(options)
+    const parent = { name: 'run_code', token: {} }
+    const accept = () => ({ kind: 'accept' })
+    const result = { value, content: [{ type: 'text', text: 'host preview' }] }
+    const original = structuredClone(result)
+    await handler({ name: 'read', arguments: {}, parent }, result, accept)
+    const logs = [numbered, selected]
+    const content = [{ type: 'text', text: logs.join('') }]
+    const decision = await handler(parent, { value: { logs }, content }, accept)
+    if (options?.outputDenoise) {
+      assert.match(decision.content[0].text, /numbered file omitted/)
+      assert.ok(decision.content[0].text.endsWith(selected))
+    } else assert.deepEqual(decision, accept())
+    assert.deepEqual(result, original)
+    assert.equal(content[0].text, numbered + selected)
+  }
+})

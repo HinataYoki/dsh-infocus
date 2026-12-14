@@ -144,6 +144,29 @@ test('ambiguous grep section boundaries retain the host rendering verbatim', () 
   assert.equal(compactBlocks('grep', {}, { matches }, blocks), blocks)
 })
 
+test('grep centers long approved lines on the query and diagnostics without restoring a hidden suffix', () => {
+  const gap = '📁中'.repeat(160)
+  const matches = Array.from({ length: 320 }, (_, index) => ({
+    path: 'build.log', lineNumber: index + 1,
+    line: index === 151 ? gap + 'target' + gap + ' error TS2322: wrong type' + gap + 'HIDDEN' :
+      'target regular result ' + index,
+  }))
+  const body = matches.map(m => 'Line ' + m.lineNumber + ': ' + m.line.replace('HIDDEN', ' (line truncated)')).join('\n')
+  const text = 'Found 320 matches\n\nbuild.log\n' + body
+  const preview = inspect('grep', { pattern: 'target' }, { matches }, text)
+  assert.match(preview, /Line 152: .*target.*error TS2322: wrong type.*\(line truncated\)/)
+  assert.doesNotMatch(preview, /HIDDEN/)
+  const regex = inspect('grep', { pattern: '(?i)target' }, { matches }, text)
+  assert.match(regex, /Line 152: .*error TS2322: wrong type/)
+})
+
+test('grep retains a late literal hit even when a line has no diagnostics', () => {
+  const line = '界'.repeat(2400) + ' createCompletion(files)'
+  const matches = [{ path: 'code', lineNumber: 9, line }]
+  const preview = inspect('grep', { pattern: 'createCompletion' }, { matches }, 'Found 1 match\n\ncode\nLine 9: ' + line)
+  assert.match(preview, /Line 9: .*createCompletion\(files\)/)
+})
+
 test('bash preserves the exact compiler error, exit code, stderr and spill path', () => {
   const failure = 'src/入口.ts(15,8): error TS2322: Type string is not assignable to number.'
   const progress = 'compiling modules...\n'.repeat(500)
@@ -181,6 +204,23 @@ test('zero counts do not crowd real shell failures out of the sample', () => {
   const value = { stdout, stderr: { text: '' }, exitCode: 1, signal: null }
   const result = inspect('bash', {}, value, stdout.text + '[exit code: 1]')
   for (const line of failures) assert.ok(result.includes(`\n${line}\n`), line)
+})
+
+test('shell prioritizes midstream test outcomes, assertions and interruptions even without the word error', () => {
+  const noise = Array.from({ length: 600 }, (_, i) => 'ordinary step ' + i)
+  const evidence = ['not ok 5 - sum with empty input', 'Expected: 41', 'Received: 42', 'Access denied',
+    'request timed out', '✖ matrix - case 42', 'Tests: 11 passed', 'E   assert 1 == 2', '--- FAIL: TestCase']
+  const stdout = { text: [...noise, ...evidence.flatMap((row, i) => [row, 'block ' + i, 'more ' + i]), ...noise].join('\n') }
+  const preview = inspect('pwsh', {}, { stdout, stderr: { text: '' }, exitCode: 1 }, stdout.text + '\n[exit code: 1]')
+  for (const row of evidence) assert.ok(preview.includes(row), row)
+  assert.ok(preview.endsWith('[exit code: 1]'))
+})
+
+test('test status, assertion context and a real timeout survive large repeated compiler failures', () => {
+  const noise = Array.from({ length: 600 }, (_, i) => 'src/' + i + '.ts error TS2307')
+  const stderr = { text: [...noise, 'Expected: 17', 'request timed out', 'Tests: 20 passed', ...noise].join('\n') }
+  const preview = inspect('bash', {}, { stdout: { text: '' }, stderr, exitCode: 1 }, '[stderr]\n' + stderr.text + '\n[exit code: 1]')
+  for (const row of ['Expected: 17', 'request timed out', 'Tests: 20 passed', 'TS2307']) assert.ok(preview.includes(row), row)
 })
 
 test('long shell excerpts locate diagnostics after zero counts and ANSI escapes', () => {

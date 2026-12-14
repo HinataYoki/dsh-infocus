@@ -1,14 +1,15 @@
 import { clean } from './plain.js'
 
 const budget = 4096
+const baseDetail = /^\s*(?:not ok\b|[✖×❌]|(?:expected|received|actual|cause|location)\s*[:=]|traceback\b)|\bpanicked at\b/i
 const failure = /\b(?:error\w*|fatal|failed|failures?|exception|panic|err|fail)\b|(?:Error|Exception)\b|错误|失败/i
 const warning = /\bwarn(?:ings?)?\b|警告/i
 const zeroCounts = /\b(?:0|no)\s+(?:errors?|failed|failures?|warnings?)\b|\b(?:errors?|failed|failures?|warnings?)\s*[:=]\s*0\b|(?<!\d)0\s*个?\s*(?:错误|失败|警告)/gi
 const statusLine = /\b(?:tests|suites|cases|passed|failed|failures?|skipped|cancelled|todo)\s*[:=]?\s*\d+\b|^(?:#|ℹ)\s*(?:pass|fail)\s+\d+\b|\b\d+\s+(?:tests?|passed|failed|skipped)\b|\bbuild (?:succeeded|completed|finished)\b/i
 const interruption = /\b(?:denied|unauthorized|forbidden|eacces|eperm|not permitted|incomplete|truncated|timed out|timeout|cancelled|canceled|aborted|interrupted|killed|skipped)\b|权限|拒绝|不完整|截断|超时|取消|跳过/i
-const failureDetail = /^\s*(?:not ok\b|[✖×❌]|(?:expected|received|actual|cause|location)\s*[:=]|traceback\b)|\bpanicked at\b/i
+const failureDetail = /^\s*(?:not ok\b|[✖×❌]|(?:expected|received|actual|cause|location|left|right|assertion)\s*[:=]|traceback\b|E\s{2,}\S|--- FAIL:)|\bpanicked at\b/i
 
-function prefix(text, bytes) {
+export function prefix(text, bytes) {
   const buffer = Buffer.from(text)
   if (buffer.length <= bytes) return text
   let end = bytes - Buffer.byteLength('…')
@@ -16,7 +17,7 @@ function prefix(text, bytes) {
   return `${buffer.toString('utf8', 0, end)}…`
 }
 
-function* spread(items) {
+export function* spread(items) {
   if (!items.length) return
   yield items[0]
   if (items.length > 1) yield items.at(-1)
@@ -29,9 +30,10 @@ function* spread(items) {
   }
 }
 
-const anchor = /^\s*(?:#{1,6}\s|\[[^\]]+\]\s*$|(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|class|interface|type|enum|def|fn|struct)\s|export\s+(?:const|let|var)\s)/
+const baseAnchor = /^\s*(?:#{1,6}\s|\[[^\]]+\]\s*$|(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|class|interface|type|enum|def|fn|struct)\s|export\s+(?:const|let|var)\s)/
+export const anchor = /^\s*(?:#{1,6}\s|\[[^\]]+\]\s*$|(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|class|interface|type|enum|def|fn|func|struct)\s|export\s+(?:const|let|var)\s)/
 
-function readPage(args, value, text) {
+function readPage(args, value, text, enhanced) {
   const head = `<path>${value.path}</path>\n<type>file</type>\n<content>\n`
   if (!text.startsWith(head) || !value.lines?.length) return text
   const rows = value.lines.map(line => `${line.number}: ${line.text}`)
@@ -50,7 +52,8 @@ function readPage(args, value, text) {
     return `${head}${kept}\n[InFocus: content omitted, resume with ${resume}]${tail}`
   }
   const last = rows.length - 1
-  const anchors = [...rows.keys()].filter(index => anchor.test(value.lines[index].text))
+  const pattern = enhanced ? anchor : baseAnchor
+  const anchors = [...rows.keys()].filter(index => pattern.test(value.lines[index].text))
   const windows = new Set([0, last, Math.floor(last / 2)])
   for (const index of spread(anchors)) {
     windows.add(index)
@@ -82,7 +85,22 @@ function readPage(args, value, text) {
   return `${head}${result.join('\n')}${tail}`
 }
 
-function grepRows(matches, body) {
+// Locate evidence in the host-approved text before cutting a long line. A
+// ripgrep expression isn't necessarily a JS regexp, so only look for it literally.
+export function grepExcerpt(text, pattern, diagnostic = classify(text)) {
+  if (Buffer.byteLength(text) <= 512) return text
+  const hit = typeof pattern === 'string' && pattern ? text.indexOf(pattern) : -1
+  if (hit < 0) return prefix(diagnostic ? diagnosticFragment(text, diagnostic) : text, 512)
+  if (!diagnostic) return prefix(around(text, hit), 512)
+  const position = diagnostic.exec(diagnosticSignal(text))?.index
+  if (position === undefined) return prefix(around(text, hit), 512)
+  const left = Math.min(hit, position)
+  const right = Math.max(hit, position)
+  if (Buffer.byteLength(text.slice(left, right)) < 256) return prefix(around(text, left), 512)
+  return [left, right].map(index => prefix(around(text, index), 248)).join(' … ')
+}
+
+function grepRows(matches, body, pattern, enhanced) {
   const truncated = ' (line truncated)'
   const sections = body.split('\n\n')
   const groups = Map.groupBy(matches, match => match.path)
@@ -95,24 +113,34 @@ function grepRows(matches, body) {
       const match = group[position]
       const raw = `Line ${match.lineNumber}: ${match.line}`
       if (line !== raw && !(line.endsWith(truncated) && raw.startsWith(line.slice(0, -truncated.length)))) return
-      const excerpt = prefix(line, 512)
       const suffix = line.endsWith(truncated) ? truncated : ''
-      const rendered = excerpt === line ? line : `${excerpt} [InFocus: rest omitted]${suffix}`
-      const plain = clean(rendered).trim()
-      const signal = diagnosticSignal(plain)
+      if (!enhanced) {
+        const excerpt = prefix(line, 512)
+        const rendered = excerpt === line ? line : excerpt + ' [InFocus: rest omitted]' + suffix
+        const plain = clean(rendered).trim()
+        const signal = diagnosticSignal(plain)
+        rows.push({ path, line: rendered, first: position === 0, evidence:
+          failure.test(signal) || warning.test(signal) || baseDetail.test(plain) ||
+          interruption.test(plain) || statusLine.test(plain) })
+        continue
+      }
+      const label = `Line ${match.lineNumber}: `
+      const visible = line.slice(label.length, line.length - suffix.length)
+      const diagnostic = classify(visible)
+      const excerpt = grepExcerpt(visible, pattern, diagnostic)
+      const rendered = excerpt === visible ? line : `${label}${excerpt} [InFocus: rest omitted]${suffix}`
       rows.push({
         path,
         line: rendered,
         first: position === 0,
-        evidence: failure.test(signal) || warning.test(signal) || failureDetail.test(plain) ||
-          interruption.test(plain) || statusLine.test(plain),
+        evidence: diagnostic,
       })
     }
   }
   return rows
 }
 
-function searchPage(name, value, text) {
+function searchPage(name, args, value, text, enhanced) {
   const grep = name === 'grep'
   const header = grep ? text.match(/^Found (\d+)(?: of \d+)? match(?:es)?\n\n/) : null
   if (grep && (!header || !Array.isArray(value.matches))) return text
@@ -134,7 +162,7 @@ function searchPage(name, value, text) {
   const content = text.slice(head.length, end)
   let rows
   if (grep) {
-    rows = grepRows(value.matches.slice(0, Number(header[1])), content)
+    rows = grepRows(value.matches.slice(0, Number(header[1])), content, args?.pattern, enhanced)
     if (!rows) return text
   } else {
     if (!Array.isArray(value.paths)) return text
@@ -176,6 +204,17 @@ function diagnosticSignal(plain) {
   return plain.replace(zeroCounts, count => ' '.repeat(count.length))
 }
 
+const priorities = [failure, interruption, failureDetail, warning, statusLine]
+
+export function classify(line) {
+  const signal = diagnosticSignal(clean(line))
+  return priorities.find(pattern => pattern.test(signal))
+}
+
+function around(line, position) {
+  return position <= 48 ? line : `…${line.slice(position - 48).replace(/^[\uDC00-\uDFFF]/, '')}`
+}
+
 function diagnosticFragment(line, pattern) {
   const plain = clean(line)
   const match = pattern.exec(diagnosticSignal(plain))
@@ -186,22 +225,23 @@ function diagnosticFragment(line, pattern) {
     if (raw >= 0 && clean(line.slice(0, raw)).length === position) position = raw
     else line = plain
   }
-  return position <= 48 ? line : `…${line.slice(position - 48).replace(/^[\uDC00-\uDFFF]/, '')}`
+  return around(line, position)
 }
 
-function shellSample(text, available) {
+export function shellSample(text, available, enhanced = true) {
   if (Buffer.byteLength(text) <= available) return text
   const lines = text.split('\n')
-  const errors = new Map()
-  const warnings = new Map()
+  const groups = new Map(priorities.map(pattern => [pattern, new Map()]))
   for (const [index, line] of lines.entries()) {
-    const signal = diagnosticSignal(clean(line))
-    if (failure.test(signal)) errors.set(line, index)
-    else if (warning.test(signal)) warnings.set(line, index)
+    const diagnostic = enhanced ? classify(line) : [failure, warning].find(p => p.test(diagnosticSignal(clean(line))))
+    if (diagnostic) groups.get(diagnostic).set(line, index)
   }
-  const diagnostics = [...errors.values(), ...warnings.values()]
+  // Reserve space for at least one example per class, including the test
+  // summary and assertion details, before spending it on repetitive errors.
+  const buckets = [...groups.values()].map(group => enhanced ? [...spread([...group.values()])] : [...group.values()])
+  const diagnostics = buckets.flat()
   const last = lines.length - 1
-  const candidates = [diagnostics[0], warnings.values().next().value, last, last - 1, 0, ...diagnostics]
+  const candidates = [...buckets.map(group => group[0]), last, last - 1, 0, ...diagnostics]
   for (const index of diagnostics) candidates.push(index - 1, index + 1)
   for (const index of lines.keys()) candidates.push(last - index, index)
   const selected = new Map()
@@ -216,9 +256,15 @@ function shellSample(text, available) {
     const space = remaining - newGaps * (gap.length + 1) - 1
     if (space < 64 && Buffer.byteLength(line) > space) continue
     let excerpt = line
-    if (Buffer.byteLength(line) > space) {
-      const fragment = diagnosticFragment(line, errors.has(line) ? failure : warning)
-      excerpt = prefix(fragment, Math.min(space, Math.floor(available / 2)))
+    const limit = enhanced ? Math.min(space, Math.max(512, Math.floor(available / 4))) : space
+    if (Buffer.byteLength(line) > limit) {
+      if (!enhanced) {
+        const fragment = diagnosticFragment(line, groups.get(failure).has(line) ? failure : warning)
+        excerpt = prefix(fragment, Math.min(space, Math.floor(available / 2)))
+      } else {
+        const diagnostic = classify(line)
+        excerpt = prefix(diagnostic ? diagnosticFragment(line, diagnostic) : line, limit)
+      }
     }
     selected.set(index, excerpt)
     remaining = space - Buffer.byteLength(excerpt)
@@ -238,7 +284,7 @@ function renderSample(selected, length, gap) {
   return result.join('\n')
 }
 
-function shell(value, text) {
+function shell(value, text, enhanced) {
   const stdout = value.stdout?.text
   const stderr = value.stderr?.text
   if (typeof stdout !== 'string' || typeof stderr !== 'string' || !text.startsWith(stdout)) return text
@@ -253,21 +299,45 @@ function shell(value, text) {
   const outBytes = Buffer.byteLength(stdout)
   const errBytes = Buffer.byteLength(stderr)
   const outBudget = Math.max(available - errBytes, Math.min(outBytes, Math.floor(available / 2)))
-  const out = shellSample(stdout, outBudget)
-  const err = shellSample(stderr, available - outBudget)
+  const out = shellSample(stdout, outBudget, enhanced)
+  const err = shellSample(stderr, available - outBudget, enhanced)
   const divider = stdout.endsWith('\n') && !out.endsWith('\n') ? '\n' : ''
   const ending = stderr.endsWith('\n') && !err.endsWith('\n') ? '\n' : ''
   return `[InFocus: output omitted, excerpts follow]\n${out}${divider}${between}${err}${ending}${tail}`
 }
 
-export function compactBlocks(name, args, value, blocks) {
+// Fold exact consecutive stdout lines only. Leave stderr, failed commands,
+// spill references and partial lines untouched.
+function foldSuccess(value, text) {
+  const out = value.stdout?.text
+  if (value.exitCode !== 0 || value.signal || value.stderr?.text !== '' ||
+      typeof out !== 'string' || out.length < 512 || !text.startsWith(out) || out.length > 4096) return text
+  const lines = out.split('\n')
+  const rows = []
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i++]
+    let n = 1
+    while (i < lines.length - 1 && lines[i] === line) { i++; n++ }
+    if (n >= 4 && line.trim() && !classify(line)) rows.push(line, '[InFocus: ' + (n-1) + ' identical lines omitted]')
+    else for (let j = 0; j < n; j++) rows.push(line)
+  }
+  const folded = rows.join('\n')
+  return folded.length + 80 < out.length ? folded + text.slice(out.length) : text
+}
+
+export function compactBlocks(name, args, value, blocks, enhanced = true) {
   if (!value || value.error || blocks?.length !== 1 || blocks[0]?.type !== 'text') return blocks
   const block = blocks[0]
-  if (typeof block.text !== 'string' || Buffer.byteLength(block.text) <= budget) return blocks
+  if (typeof block.text !== 'string') return blocks
+  if (Buffer.byteLength(block.text) <= budget) {
+    if (!enhanced) return blocks
+    const text = name === 'pwsh' || name === 'bash' ? foldSuccess(value, block.text) : block.text
+    return text === block.text ? blocks : [{ ...block, text }]
+  }
   if (name === 'read' && args?.limit > 0 && args.limit <= 32) return blocks
   let text = block.text
-  if (name === 'read') text = readPage(args, value, text)
-  if (name === 'glob' || name === 'grep') text = searchPage(name, value, text)
-  if (name === 'pwsh' || name === 'bash') text = shell(value, text)
+  if (name === 'read') text = readPage(args, value, text, enhanced)
+  if (name === 'glob' || name === 'grep') text = searchPage(name, args, value, text, enhanced)
+  if (name === 'pwsh' || name === 'bash') text = shell(value, text, enhanced)
   return text === block.text ? blocks : [{ ...block, text }]
 }

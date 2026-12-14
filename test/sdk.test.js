@@ -59,3 +59,20 @@ test('use the downstream SDK and leave unrecognized, edited or inactive declarat
   assert.equal(await render(empty), empty)
   assert.equal(await render(original, 'read'), original)
 })
+
+test('SDK shares only identical helper output types and preserves downstream changes', async () => {
+  const { notes } = await import('../src/code-tools.js')
+  const render = fixture()
+  const names = ['outline', 'batch_read']
+  const args = names.map(k => '  /** ' + notes[k] + ' */\n  ' + k + ': {\n    path: string;\n  };').join('\n')
+  const returns = names.map(k => '  ' + k + ': {\n    length: number;\n  };').join('\n')
+  const make = body => ({ sections: [{ ...sdk, text: 'interface ToolArgsMap {\n' + args + '\n}\n\ninterface ToolOutputMap {\n' + body + '\n}' }] })
+  const first = await render(make(returns))
+  assert.ok(first.sections[0].text.includes('batch_read: ToolOutputMap["outline"];'))
+  assert.equal(await render(first), first)
+  const distinct = await render(make(returns.replace('length:', 'count:')))
+  assert.ok(!distinct.sections[0].text.includes('ToolOutputMap['))
+  const custom = make(returns)
+  custom.sections[0].text = custom.sections[0].text.replace(notes.outline, 'External description')
+  assert.ok((await render(custom)).sections[0].text.includes('outline: {\n    path: string;'))
+})

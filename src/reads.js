@@ -1,3 +1,4 @@
+import { hostCalls, isInternal } from './code-tools.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createCompletion, fileBytes, hostPages } from './complete.js'
 
@@ -5,19 +6,100 @@ export const name = 'infocus-reads'
 export const inject = ['infocusUpstream', 'tools']
 
 const maxSize = 2 * 1024 * 1024
+const snapshotBytes = 4 * 1024 * 1024
+const readOnly = new Set(['read', 'grep', 'glob', 'outline', 'batch_read', 'search_context', 'plan_rename'])
 
-export function createReadLayer(files, tools) {
+// Only share immutable text. Authorization, stat, rendering and range selection
+// still run per invocation. A fresh generation fences outstanding reads at writes.
+function generation() {
+  return { texts: new Map(), bytes: 0 }
+}
+
+// Only repair a conventional update patch with unambiguous framing.
+// Never change additions, deletions, file names or any actual context text.
+export function normalizePatch(input) {
+  if (typeof input !== 'string' || !input.startsWith('*** Begin Patch\n') ||
+      !/\n\*\*\* End(?: of)? Patch\n?$/.test(input)) return input
+  const rows = input.split('\n')
+  const end = rows.length - (rows.at(-1) === '' ? 2 : 1)
+  let inHunk = false
+  let update = false
+  for (let i = 1; i < end; i++) {
+    const row = rows[i]
+    if (row.startsWith('*** Update File: ')) { update = true; inHunk = false; continue }
+    if (!update) return input
+    if (row === '@@' || row.startsWith('@@ ')) { inHunk = true; continue }
+    if (row === '*** End of File') { inHunk = false; continue }
+    if (!inHunk) return input
+    if (row === '}' && /^[+-]/.test(rows[i-1])) rows[i] = ' }'
+    else if (!/^[ +\-]/.test(row)) return input
+  }
+  rows[end] = '*** End Patch'
+  return rows.join('\n')
+}
+
+export async function compatibleCall(name, args, call) {
+  if (name === 'apply_patch') {
+    const input = normalizePatch(args?.input)
+    if (input !== args?.input) return { value: await call(name, { ...args, input }) }
+  }
+  if (name !== 'grep' || typeof args?.pattern !== 'string') return
+  // Literal prefix and literal negative suffixes only. No arbitrary JS regex.
+  const match = /^([A-Za-z0-9_]{1,128})\(\?!([A-Za-z0-9_]{1,64}(?:\|[A-Za-z0-9_]{1,64}){0,15})\)$/.exec(args.pattern)
+  if (!match) return
+  const [, prefix, suffixes] = match
+  const excluded = suffixes.split('|')
+  const result = await call(name, { ...args, pattern: prefix })
+  const matches = result.matches.filter(({ line }) => {
+    for (let at = line.indexOf(prefix); at >= 0; at = line.indexOf(prefix, at + 1)) {
+      if (!excluded.some(s => line.startsWith(s, at + prefix.length))) return true
+    }
+    return false
+  })
+  return { value: { ...result, matches } }
+}
+
+export function createReadLayer(files, tools, { executionCompat = true, outputDenoise = false } = {}) {
   const active = new AsyncLocalStorage()
   const programs = new Map()
+  const scopes = new WeakMap()
   const continuations = new WeakMap()
-  const { complete, preview } = createCompletion(files, (exec, check) => hostPages(tools, exec, check, continuations))
+  const { complete, preview, release } = createCompletion(files, (exec, check) => hostPages(tools, exec, check, continuations), !outputDenoise)
 
-  function dispatch(exec, next) {
+  async function dispatch(exec, next) {
+    if (exec.name === 'run_code' && exec.token) {
+      if (!exec.host && exec.agent?.session) {
+        scopes.set(exec.token, { agent: exec.agent, current: generation(), barriers: 0 })
+      }
+      try { return await next() } finally {
+        scopes.delete(exec.token)
+        if (outputDenoise) release(exec.token)
+      }
+    }
+    const scope = scopes.get(exec.parent?.token)
+    if (scope && !readOnly.has(exec.name)) {
+      scope.current = undefined
+      scope.barriers++
+      try { return await invoke(exec, next) } finally {
+        if (--scope.barriers === 0) scope.current = generation()
+      }
+    }
+    return invoke(exec, next, scope)
+  }
+
+  async function invoke(exec, next, scope) {
+    if (executionCompat && (exec.name === 'apply_patch' || exec.name === 'grep') && exec.parent?.token &&
+        exec.agent?.session && !exec.host && !exec.parent.host && !isInternal(exec) &&
+        exec.definition && tools?.selectRoot(exec.agent)?.binding?.(exec.name, exec.agent, exec.toolStep) === exec.definition) {
+      const result = await compatibleCall(exec.name, exec.arguments, hostCalls(tools, exec))
+      if (result) return result
+    }
     if (exec.name !== 'read' || !exec.parent?.token || !exec.agent?.session || exec.host || exec.parent.host) return next()
     const args = exec.arguments
     const continuation = continuations.get(exec)
     const whole = !continuation && args?.file_path && args.offset === undefined && args.limit === undefined
-    const call = { agent: exec.agent, token: exec.parent.token, whole, continuation }
+    const snapshot = scope?.agent === exec.agent ? scope.current : undefined
+    const call = { agent: exec.agent, token: exec.parent.token, whole, continuation, snapshot, scope }
     if (!whole && !continuation) return active.run(call, next)
     return active.run(call, async () => {
       try {
@@ -70,19 +152,33 @@ export function createReadLayer(files, tools) {
     const check = call?.check
     if (!signal || !check || check.target !== target || check.signal !== signal) return files.readText(target, signal)
     signal.throwIfAborted()
-    const key = JSON.stringify([target.targetKey, target.displayPath, check.version])
-    const pending = programs.get(call.token) ?? new Map()
+    const key = JSON.stringify([target.targetKey, target.displayPath, check.version, check.size])
+    const snapshot = call.snapshot
+    if (call.scope && (!snapshot || snapshot !== call.scope.current)) {
+      const text = await files.readText(target, signal)
+      signal.throwIfAborted()
+      if (call.whole && check.size <= fileBytes) check.text = text
+      return text
+    }
+    const cached = snapshot?.texts.get(key)
+    if (cached !== undefined) {
+      if (call.whole && check.size <= fileBytes) check.text = cached
+      return cached
+    }
+    // Never join a pending read across a mutation boundary.
+    const owner = snapshot ?? call.token
+    const pending = programs.get(owner) ?? new Map()
     let entry = pending.get(key)
     if (entry && (entry.agent !== call.agent || entry.controller.signal.aborted)) return files.readText(target, signal)
     if (!entry) {
       const controller = new AbortController()
       const promise = Promise.resolve().then(() => files.readText(target, controller.signal)).finally(() => {
         pending.delete(key)
-        if (!pending.size) programs.delete(call.token)
+        if (!pending.size) programs.delete(owner)
       })
       entry = { agent: call.agent, promise, controller, subscribers: 0 }
       pending.set(key, entry)
-      programs.set(call.token, pending)
+      programs.set(owner, pending)
     }
     entry.subscribers++
     const canceled = Promise.withResolvers()
@@ -94,6 +190,13 @@ export function createReadLayer(files, tools) {
     try {
       const text = await Promise.race([entry.promise, canceled.promise])
       signal.throwIfAborted()
+      if (snapshot && typeof text === 'string' && !snapshot.texts.has(key) && snapshot.texts.size < 64) {
+        const bytes = Math.max(check.size, Buffer.byteLength(text))
+        if (snapshot.bytes + bytes <= snapshotBytes) {
+          snapshot.bytes += bytes
+          snapshot.texts.set(key, text)
+        }
+      }
       if (call.whole && check.size <= fileBytes) check.text = text
       return text
     } finally {
@@ -114,10 +217,10 @@ export function createReadLayer(files, tools) {
   return { fs, dispatch, preview, dispose: () => active.disable() }
 }
 
-export function apply(ctx) {
-  const layer = createReadLayer(ctx.get('infocusUpstream').files, ctx.tools)
+export function apply(ctx, config = {}) {
+  const layer = createReadLayer(ctx.get('infocusUpstream').files, ctx.tools, config)
   ctx.provide('fs', layer.fs)
   ctx.on('tools/execute', layer.dispatch)
-  ctx.on('tools/post-execute', layer.preview)
+  if (!config.outputDenoise) ctx.on('tools/post-execute', layer.preview)
   ctx.effect(() => layer.dispose, 'infocus.read-scope')
 }

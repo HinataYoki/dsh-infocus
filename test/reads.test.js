@@ -215,3 +215,110 @@ test('stream and write calls delegate to the original receiver with the original
   reads[0].resolve('original')
   assert.equal(await baseline.result, 'original')
 })
+
+test('compatibility handles only clear update syntax and preserves denials', async () => {
+  const { compatibleCall, normalizePatch } = await import('../src/reads.js')
+  const input = '*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n}\n*** End of Patch'
+  const expected = input.replace('\n}', '\n }').replace('End of Patch','End Patch')
+  assert.equal(normalizePatch(input),expected)
+  assert.equal(normalizePatch(expected),expected)
+  for (const malformed of [input.replace('Update','Add'),input.replace('}', 'unknown'),input+'\nextra']) assert.equal(normalizePatch(malformed),malformed)
+  let calls=0
+  await assert.rejects(compatibleCall('apply_patch',{input}, async (name,args)=>{
+    assert.equal(args.input,expected)
+    calls++
+    throw new Error('denied')
+  }),/denied/)
+  assert.equal(calls,1)
+})
+
+test('simple suffix exclusion keeps scope, incomplete flag and lines with any valid hit', async () => {
+  const { compatibleCall } = await import('../src/reads.js')
+  const result = await compatibleCall('grep',{pattern:'foo(?!Legacy|Async)',path:'a',include:'*.js'},async (_,args)=>{
+    assert.deepEqual(args,{pattern:'foo',path:'a',include:'*.js'})
+    return {matches:['fooAsync','fooLegacy foo','foo'].map(line=>({line})),incomplete:'missing file'}
+  })
+  assert.deepEqual(result.value,{matches:[{line:'fooLegacy foo'},{line:'foo'}],incomplete:'missing file'})
+  assert.equal(await compatibleCall('grep',{pattern:'foo(?!.*bar)'},()=>assert.fail()),undefined)
+})
+
+test('disabled execution compatibility forwards malformed and valid calls without inspecting the binding', async t => {
+  const layer = createReadLayer({}, { selectRoot: () => assert.fail('unexpected compatibility dispatch') }, { executionCompat: false })
+  t.after(layer.dispose)
+  for (const [name, args] of [
+    ['apply_patch', { input: '*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n}\n*** End of Patch' }],
+    ['grep', { pattern: 'foo(?!Legacy)' }],
+    ['grep', { pattern: 'foo' }],
+  ]) {
+    const exec = { name, arguments: Object.freeze(args), definition: {}, parent: { token: {} }, agent: { session: {} } }
+    const expected = { value: {} }
+    let calls = 0
+    assert.equal(await layer.dispatch(exec, () => { calls++; return expected }), expected)
+    assert.equal(calls, 1)
+  }
+})
+
+test('sequential snapshots recheck metadata and never survive writes, errors, scope changes or cancellation', async t => {
+  const agent = { session: {} }
+  const root = { name: 'run_code', token: {}, agent }
+  const target = { targetKey: 'file:one', displayPath: 'a' }
+  let reads = 0, stats = 0, info = versioned
+  const layer = createReadLayer({
+    stat() { stats++; return info },
+    readText() { return 'text' + ++reads },
+  })
+  t.after(layer.dispose)
+  const read = (owner = agent, signal = new AbortController().signal) =>
+    layer.dispatch({ name: 'read', parent: root, agent: owner, signal }, async () => {
+      await layer.fs.stat(target, signal)
+      return layer.fs.readText(target, signal)
+    })
+  await layer.dispatch(root, async () => {
+    assert.equal(await read(), 'text1')
+    assert.equal(await read(), 'text1')
+    assert.equal(stats, 2)
+    assert.equal(await read({ session: agent.session }), 'text2')
+    await assert.rejects(read(agent, AbortSignal.abort()), /aborted/i)
+    info = { ...versioned, size: 101 }
+    assert.equal(await read(), 'text3')
+    info = { ...info, version: 'v2' }
+    assert.equal(await read(), 'text4')
+    await layer.dispatch({ name: 'write', parent: root }, async () => {
+      assert.equal(await read(), 'text5')
+    })
+    assert.equal(await read(), 'text6')
+    await assert.rejects(layer.dispatch({ name: 'pwsh', parent: root }, () => { throw Error('failed') }), /failed/)
+    assert.equal(await read(), 'text7')
+    assert.equal(await read(), 'text7')
+  })
+  assert.equal(await read(), 'text8')
+})
+
+test('a pending pre-write read cannot populate or join the post-write generation', async t => {
+  const gate = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  let reads = 0
+  const layer = createReadLayer({
+    stat: () => versioned,
+    readText() { started.resolve(); return ++reads === 1 ? gate.promise : 'after' },
+  })
+  t.after(layer.dispose)
+  const agent = { session: {} }, parent = { name: 'run_code', token: {}, agent }
+  const target = { targetKey: 'one', displayPath: 'a' }
+  const signal = new AbortController().signal
+  const read = () => layer.dispatch({ name: 'read', parent, agent }, async () => {
+    await layer.fs.stat(target, signal)
+    return layer.fs.readText(target, signal)
+  })
+  await layer.dispatch(parent, async () => {
+    const first = read()
+    await started.promise
+    await layer.dispatch({ name: 'apply_patch', parent }, () => {})
+    const second = read()
+    gate.resolve('before')
+    assert.equal(await first, 'before')
+    assert.equal(await second, 'after')
+    assert.equal(await read(), 'after')
+    assert.equal(reads, 2)
+  })
+})
