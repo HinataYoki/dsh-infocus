@@ -48,10 +48,20 @@ test('the release documents exactly the supported preset options and their defau
 
 test('the public benchmark matches the paired high-effort results', async () => {
   const guide = await read('README.md')
+  assert.equal(guide.match(/^## .+$/m)?.[0], '## Benchmark')
+  const summary = guide.split('## Benchmark\n')[1].split('<details>')[0]
   const [header, ...lines] = (await read('docs/benchmark-high.csv')).trimEnd().split('\n')
   const keys = header.split(',')
   const cases = new Set()
   const groups = new Map()
+  const presets = new Map([
+    ['dsh-infocus/focus_ptc', `**InFocus ${manifest.version}**`],
+    ['deepseek-harness/standard', '原生 Standard'],
+    ['deepseek-harness/ptc', '原生 PTC'],
+    ['dsh-ops/ops-ptc', 'OPS 0.5.8'],
+    ['dsh-flash-presets/flash-lean-ptc-v3', 'Flash 0.4.2'],
+    ['dsh-live-compact/ptc', 'Live Compact 1.1.20'],
+  ])
   for (const line of lines) {
     const values = line.split(',')
     assert.equal(values.length, keys.length)
@@ -60,25 +70,38 @@ test('the public benchmark matches the paired high-effort results', async () => 
     assert.notEqual(row.task, 'O08')
     assert.equal(+row.total, +row.input + +row.output)
     assert.equal(+row.input, +row.uncached + +row.cached + +row.cacheWrite)
-    const id = [row.model, row.package, row.suite, row.task].join('/')
+    const preset = `${row.package}/${row.preset}`
+    assert.ok(presets.has(preset), preset)
+    if (row.package === 'deepseek-harness') {
+      assert.equal(row.version, '0.3.0-rc.2')
+      assert.equal(row.suite, 'public')
+    }
+    const id = [row.model, preset, row.suite, row.task].join('/')
     assert.ok(!cases.has(id), id)
     cases.add(id)
     if (row.package === manifest.name) assert.equal(row.version, manifest.version)
     if (row.suite !== 'public') continue
-    const group = row.package + '/' + row.model
+    const group = preset + '/' + row.model
     const results = groups.get(group) ?? []
     results.push(row)
     groups.set(group, results)
   }
-  assert.equal(groups.size, 8)
+  const models = ['opencode-go/deepseek-v4.1-flash', 'workbuddy/glm-5.3-flash']
+  assert.equal(groups.size, presets.size * models.length)
   const tasks = rows => rows.map(row => row.task).sort()
   const reference = tasks(groups.values().next().value)
   assert.equal(reference.length, 8)
-  for (const results of groups.values()) {
-    assert.deepEqual(tasks(results), reference)
-    const sum = key => results.reduce((n, row) => n + Number(row[key]), 0)
-    const cells = `| ${sum('passed')}/8 | ${sum('total').toLocaleString('en-US')} | ${sum('requests')} |`
-    assert.ok(guide.includes(cells), cells)
+  for (const [preset, label] of presets) {
+    const cells = [label]
+    for (const model of models) {
+      const results = groups.get(preset + '/' + model)
+      assert.ok(results, `${preset} missing results for ${model}`)
+      assert.deepEqual(tasks(results), reference)
+      const sum = key => results.reduce((n, row) => n + Number(row[key]), 0)
+      cells.push(`${sum('passed')}/8`, sum('total').toLocaleString('en-US'), sum('requests'))
+    }
+    const line = `| ${cells.join(' | ')} |`
+    assert.ok(summary.includes(line), line)
   }
 })
 
