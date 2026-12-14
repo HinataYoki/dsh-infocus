@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">InFocus</title>
+  <defs>
+    <radialGradient id="night" cx=".48" cy=".38" r=".73">
+      <stop stop-color="#183964"/>
+      <stop offset="1" stop-color="#070e23"/>
+    </radialGradient>
+    <linearGradient id="iris" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#6862ff"/>
+      <stop offset=".48" stop-color="#369aff"/>
+      <stop offset="1" stop-color="#54fada"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#night)"/>
+  <path d="M99 49H80A31 31 0 0 0 49 80V99
+           M157 49H176A31 31 0 0 1 207 80V99
+           M207 157V176A31 31 0 0 1 176 207H157
+           M99 207H80A31 31 0 0 1 49 176V157"
+        fill="none" stroke="url(#iris)" stroke-width="21" stroke-linecap="round"/>
+  <path fill="#f5fdff" d="M122 76Q128 56 134 76C142 106 150 114 180 122Q200 128 180 134C150 142 142 150 134 180Q128 200 122 180C114 150 106 142 76 134Q56 128 76 122C106 114 114 106 122 76Z"/>
+</svg>
