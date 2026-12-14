@@ -23,7 +23,7 @@ A DeepSeek Harness PTC preset for shared file reads, compact tool output and ver
 
 **四款插件中**，InFocus 在两款模型上的公开题总 Token 均最低。DeepSeek 上 Flash 多通过 1 题，GLM 上 InFocus、Flash 和 Live Compact 并列通过 6 题。
 
-[下载 0.1.1](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz) · [安装方法](#安装) · [专项题与长会话](#专项题与长会话) · [工具用法](#四个辅助工具) · [逐题 CSV](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.csv)
+[npm](https://www.npmjs.com/package/dsh-infocus/v/0.1.1) · [安装方法](#安装) · [离线安装包](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz) · [专项题与长会话](#专项题与长会话) · [工具用法](#四个辅助工具) · [逐题 CSV](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.csv)
 
 <details>
 <summary>8 道公开题的逐题成绩、输入和推理用量</summary>
@@ -215,10 +215,10 @@ InFocus 发布包更新了说明、npm 元数据和文档清单。全部 15 个�
 
 ### 插件管理器
 
-0.1.1 目前通过 GitHub Release 分发，暂未发布到 npm。在支持[安装压缩包的 Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-plugin-manager/README.md) 中，打开「插件」→「添加插件」，粘贴以下地址。
+在 Desktop 的[插件管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-plugin-manager/README.md) 中选择「添加插件」，输入以下 npm 包名。
 
 ```text
-https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz
+dsh-infocus@0.1.1
 ```
 
 安装并启用后，在预设列表中选中 **InFocus (PTC)**。插件不会更改默认模型、思考等级或会话请求上限。
@@ -229,8 +229,20 @@ https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0
 
 ```powershell
 $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
+& $cli plugin --profile desktop add dsh-infocus@0.1.1 --registry=https://registry.npmjs.org
+```
+
+<details>
+<summary>从 GitHub Release 安装</summary>
+
+如果无法访问 npm，可以在「添加插件」中粘贴下方命令末尾的完整下载地址，或在 PowerShell 中运行该命令。
+
+```powershell
+$cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
 & $cli plugin --profile desktop add https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz
 ```
+
+</details>
 
 <details>
 <summary>离线安装与 SHA-256 校验</summary>
