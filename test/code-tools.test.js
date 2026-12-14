@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { apply, outline, searchContext, isInternal, batchRead, planRename, rename, change } from '../src/code-tools.js'
+import { apply, isInternal } from '../src/code-tools.js'
+import { readFiles, searchContext, batchRead, rename, change } from '../src/operations.js'
+
+const planRename = (args, call) => rename({ ...args, include_patch: true }, call)
 
 const source = ['one', 'target two', 'three', 'target four', 'five', 'six', 'seven', 'target eight']
 const match = (path, number) => ({ path, lineNumber: number, line: source[number - 1] })
@@ -42,7 +45,7 @@ test('batch reads are bounded and ordered, deduplicate paths and reject partial 
   assert.equal(seen.length, 4)
   await assert.rejects(batchRead({paths}, async () => page(1, 2)), /Incomplete/)
   for (const bad of [[], [''], [1], Array(33).fill('a')]) {
-    assert.throws(() => toolsFixture().batch_read.execute({paths: bad}, {}), /file paths/)
+    assert.throws(() => toolsFixture().read_files.execute({paths: bad}, {}), /file paths/)
   }
 })
 
@@ -82,7 +85,7 @@ test('scoped rename searches once and refuses ambiguous, incomplete and oversize
 
 test('rename previews by default and verifies changed and untouched candidate lines after one patch', async () => {
   const args = { path: 'src', from: 'task', to: 'work', expected_count: 2 }
-  const tool = toolsFixture().rename
+  const tool = toolsFixture().rename_identifier
   assert.equal(tool.isConcurrencySafe(), false)
   assert.throws(() => tool.execute({ ...args, apply: 'true' }, {}), /Invalid/)
   for (const mode of ['preview', 'apply', 'partial', 'cancel', 'denied', 'stale', 'unrelated', 'read failed']) {
@@ -150,6 +153,28 @@ test('context merges adjacent windows, preserves order by file and clamps to EOF
   })
 })
 
+test('context reads four windows concurrently in order and drains a failed group', async () => {
+  const matches = Array.from('abcdef', path => match(path, 2))
+  for (const fail of [false, true]) {
+    let active = 0, peak = 0, reads = 0
+    const result = searchContext({ pattern: 'target' }, async (tool, args) => {
+      if (tool === 'grep') return { matches }
+      peak = Math.max(peak, ++active)
+      reads++
+      if (args.file_path === 'b') await Promise.resolve()
+      else await new Promise(resolve => setImmediate(resolve))
+      active--
+      if (fail && args.file_path === 'b') throw new Error('denied')
+      return page(args.offset, args.limit)
+    })
+    if (fail) await assert.rejects(result, /denied/)
+    else assert.equal((await result).windows.map(w => w.path).join(''), 'abcdef')
+    assert.equal(peak, 4)
+    assert.equal(active, 0)
+    assert.equal(reads, fail ? 4 : 6)
+  }
+})
+
 test('context rejects gaps, clipped lines, invalid ranges, or stale hits', async () => {
   for (const change of [
     rows => rows.pop(),
@@ -162,18 +187,61 @@ test('context rejects gaps, clipped lines, invalid ranges, or stale hits', async
     await assert.rejects(searchContext({ pattern: 'target' }, async tool =>
       tool === 'grep' ? { matches: [match('f',2)] } : result), /Incomplete or changed/)
   }
-  for (const args of [{ before: -1 }, { after: 11 }, { max_matches: 13 }, { max_matches: 0 }]) {
-    await assert.rejects(searchContext(args, () => assert.fail('no calls expected')), /0–10/)
+  for (const args of [{ before: 1.5 }, { after: '11' }, { max_matches: NaN }, { max_matches: 0.5 }]) {
+    await assert.rejects(searchContext(args, () => assert.fail('no calls expected')), /integer context ranges/)
   }
+  const bounded = []
+  const clamped = await searchContext({ pattern: 'target', before: 6, after: 12, max_matches: 20 }, async (tool, args) => {
+    bounded.push([tool, args])
+    return tool === 'grep' ? { matches: [match('f', 2)] } : page(args.offset, args.limit)
+  })
+  assert.deepEqual(bounded, [['grep', { pattern: 'target' }], ['read', { file_path: 'f', offset: 1, limit: 12 }]])
+  assert.equal(clamped.windows[0].lines.length, source.length)
+  const [notice] = toolsFixture().grep_context.output.render(
+    { pattern: 'target', before: 6, after: 12, max_matches: 20 }, clamped)
+  assert.match(notice.text, /ranges clamped to 0–10 lines before\/after and 1–12 matches/)
+  assert.equal(toolsFixture().grep_context.output.render(
+    { pattern: 'target', before: 0, after: 10, max_matches: 12 }, clamped)[0].text.includes('ranges clamped'), false)
   const tools = toolsFixture()
-  assert.throws(() => tools.search_context.execute({ pattern: 'x', max_matches: 1.5 }, {}), /Invalid/)
-  assert.throws(() => tools.search_context.execute({ pattern: 'x', extra: 1 }, {}), /Invalid/)
-  assert.throws(() => tools.outline.execute({ file_path: 'x' }, { host: {} }), /local PTC/)
-  assert.deepEqual(Object.keys(toolsFixture(null, false)), ['batch_read', 'plan_rename', 'rename', 'change', 'outline'])
+  assert.throws(() => tools.grep_context.execute({ pattern: 'x', max_matches: 1.5 }, {}), /Invalid/)
+  assert.throws(() => tools.grep_context.execute({ pattern: 'x', extra: 1 }, {}), /Invalid/)
+  assert.throws(() => tools.read_files.execute({ paths: ['x'], outline: true }, { host: {} }), /local PTC/)
+  assert.deepEqual(Object.keys(toolsFixture(null, false)), ['read_files', 'rename_identifier', 'replace_many'])
+})
+
+test('batch previews spend leftover space on larger files instead of rereading small ones', () => {
+  const { read_files: tool } = toolsFixture()
+  const small = Array.from({ length: 6 }, (_, file) => {
+    const lines = Array.from({ length: 8 }, (_, row) => `small-${file}-row-${row} ` + 'x'.repeat(8))
+    return { path: `small-${file}.txt`, text: lines.join('\n'), lines }
+  })
+  const large = Array.from({ length: 2 }, (_, file) => {
+    const lines = Array.from({ length: 100 }, (_, row) => `large-${file}-row-${row} ` + 'y'.repeat(12))
+    return { path: `large-${file}.txt`, text: lines.join('\n'), lines }
+  })
+  const [block] = tool.output.render({}, [...small, ...large].map(({ path, lines }) => ({ path, lines })))
+  assert.ok(Buffer.byteLength(block.text) <= 4000)
+  assert.ok(block.text.isWellFormed())
+  assert.deepEqual([...block.text.matchAll(/^\d+ lines · (.+)$/gm)].map(match => match[1]),
+    [...small, ...large].map(file => file.path))
+  for (const file of small) {
+    assert.ok(block.text.includes(`${file.lines.length} lines · ${file.path}\n${file.text}`))
+    assert.ok(!block.text.includes(`${file.path} [InFocus`))
+  }
+  for (const file of large) {
+    const start = block.text.indexOf(`${file.lines.length} lines · ${file.path}\n`)
+    const end = block.text.indexOf(' [InFocus: preview omitted]', start)
+    assert.ok(start >= 0 && end > start)
+    assert.ok(block.text.slice(start, end).includes(file.lines[0]))
+  }
+  assert.equal((block.text.match(/\[InFocus: preview omitted\]/g) ?? []).length, large.length)
+  const complete = small.map(({ path, lines }) => ({ path, lines }))
+  assert.equal(tool.output.render({}, complete)[0].text,
+    small.map(file => `${file.lines.length} lines · ${file.path}\n${file.text}`).join('\n'))
 })
 
 test('long context rendering spends its budget on hits before neighbors', () => {
-  const { search_context: tool } = toolsFixture()
+  const { grep_context: tool } = toolsFixture()
   const windows = Array.from({ length: 6 }, (_, i) => ({
     path: 'src/' + i, start: 1, hits: [11],
     lines: Array.from({ length: 21 }, (_, j) => '来源'.repeat(250) + (j === 10 ? 'target' : '')),
@@ -189,14 +257,39 @@ test('outline finds common declarations, marks samples, fails on partial data', 
   const code = ['# title', 'async def run():', '  if (test) {', 'func code() {', 'export interface A {',
     'class Engine {', '  async tick(t) {', 'const fn = a => a', 'fn main() {']
   const lines = code.map((text, i) => ({ number: i+1, text }))
-  const result = await outline({ file_path: 'x' }, async () => ({ path: 'x', lines, totalLines: lines.length }))
-  assert.deepEqual(result.entries.map(l => l.number), [1,2,4,5,6,7,8,9])
-  await assert.rejects(outline({}, async () => page(1,1)), /Incomplete/)
+  const read = async (_, {file_path}) => ({ path: file_path, lines, totalLines: lines.length })
+  const paths = ['x', 'y', 'x']
+  const full = await readFiles({ paths }, read)
+  assert.ok(Array.isArray(full))
+  const [first, second] = full
+  assert.equal(first.outline, false)
+  assert.equal(second.path, 'y')
+  assert.deepEqual(full.map(f => f.path), ['x','y'])
+  const result = await readFiles({ paths, outline: true }, read)
+  assert.equal(result[0].outline, true)
+  assert.deepEqual(full[0].lines, lines)
+  assert.deepEqual(result[1].lines.map(l => l.number), [1,2,4,5,6,7,8,9])
+  assert.equal(result[0].totalLines, 9)
+  await assert.rejects(readFiles({ paths, outline: true }, async () => page(1,1)), /Incomplete/)
   const entries = Array.from({ length: 2000 }, (_, i) => ({ number: i+1, text: 'function hello() {' }))
-  const [block] = toolsFixture().outline.output.render({}, { ...result, entries, totalLines: entries.length })
+  const [block] = toolsFixture().read_files.output.render({}, [{ outline: true, path: 'x', lines: entries, totalLines: entries.length }])
   assert.ok(Buffer.byteLength(block.text) <= 4096)
   assert.match(block.text, /2000: function hello/)
   assert.match(block.text, /entries omitted/)
+})
+
+test('mixed-size outline previews keep short files and sample both ends of long ones', () => {
+  const files = ['a', 'tiny', 'b'].map((path, i) => {
+    const lines = Array.from({ length: i === 1 ? 2 : 500 }, (_, k) =>
+      ({ number: k + 1, text: 'function ' + path + k + '() {' }))
+    return { path, totalLines: lines.length + 1, outline: true, lines }
+  })
+  const text = toolsFixture().read_files.output.render({}, files)[0].text
+  assert.ok(Buffer.byteLength(text) <= 4000)
+  assert.match(text, /1: function a0[\s\S]*500: function a499[\s\S]*entries omitted/)
+  assert.match(text, /1: function tiny0[\s\S]*2: function tiny1/)
+  assert.match(text, /1: function b0[\s\S]*500: function b499[\s\S]*entries omitted/)
+  assert.equal(files[0].lines.length, 500)
 })
 
 test('nested reads honor the mounted definition and complete the host pipeline even on denial', async () => {
@@ -232,8 +325,8 @@ test('nested reads honor the mounted definition and complete the host pipeline e
       },
     },
   }
-  const tool = toolsFixture(root).outline
-  const execute = () => tool.execute({ file_path: 'x' }, exec)
+  const tool = toolsFixture(root).read_files
+  const execute = () => tool.execute({ paths: ['x'], outline: true }, exec)
   mode = 'denied'
   await assert.rejects(execute(), /denied/)
   assert.deepEqual(calls, ['prepare','complete'])
@@ -266,7 +359,7 @@ test('literal edits share a fresh plan only within the agent and revalidate befo
   text = 'old old'
   await assert.rejects(change({ edits }, call), /Too many/)
   await assert.rejects(change({ edits: [{ ...edits[0], to: 'a\nb' }] }, call), /Invalid/)
-  assert.equal(toolsFixture().change.isConcurrencySafe(), false)
+  assert.equal(toolsFixture().replace_many.isConcurrencySafe(), false)
 })
 
 test('change verifies the batch before running one test and preserves verified edits on test failure', async () => {
@@ -307,7 +400,7 @@ test('change verifies the batch before running one test and preserves verified e
 })
 
 test('receipt separates verified scope from test status and includes the requested command', () => {
-  const { change, rename } = toolsFixture()
+  const { replace_many: change, rename_identifier: rename } = toolsFixture()
   const verified = { status: 'verified', total: 4, checked: 3, changes: [{ path: 'demo', numbers: [1,2] }] }
   const text = rename.output.render({}, { ...verified, remaining: 0 })[0].text
   assert.match(text, /3 candidate files before tests.*remaining there: 0.*No test run/)
@@ -317,4 +410,43 @@ test('receipt separates verified scope from test status and includes the request
   })[0].text
   assert.match(failed, /test_failed .*exit 1.*node check.js[\s\S]*expected 42/)
   assert.doesNotMatch(failed, /remaining|passed/)
+  const passed = change.output.render({ test: 'node check.js' }, {
+    ...verified, status: 'passed', testResult: { exit: '0', output: 'ok' },
+  })[0].text
+  assert.match(passed, /Covers this command only/)
+  assert.doesNotMatch(passed, /Verification complete|Do not rerun/)
+})
+
+test('four direct bindings, scoped by the host capabilities, with one numbered read shape', () => {
+  const all = toolsFixture()
+  assert.deepEqual(Object.keys(all), ['read_files','grep_context','rename_identifier','replace_many'])
+  assert.equal(all.read_files.isConcurrencySafe(), true)
+  assert.equal(all.grep_context.isConcurrencySafe(), true)
+  assert.throws(() => all.read_files.execute({ paths: ['src'], strings: true }, {}), /Invalid/)
+  assert.throws(() => all.read_files.execute({ paths: ['src'], outline: 'false' }, {}), /Invalid/)
+  const names = []
+  apply({ tools: { register: tool => names.push(tool.name) } }, { search: false, patch: false })
+  assert.deepEqual(names, ['read_files'])
+})
+
+test('patch details require explicit preview and cannot be combined with writes', async () => {
+  const read = async name => {
+    assert.equal(name, 'read')
+    return page()
+  }
+  for (const [run, args] of [
+    [rename, { paths: ['f'], from: 'target', to: 'sample' }],
+    [change, { edits: [{ path: 'f', from: 'target', to: 'sample', count: 3 }] }],
+  ]) {
+    const preview = await run({ ...args, test: 'must not run' }, read)
+    assert.equal(preview.status, 'preview')
+    assert.ok(!Object.hasOwn(preview, 'input'))
+    const details = await run({ ...args, include_patch: true, test: 'must not run' }, read)
+    assert.match(details.input, /\+sample two/)
+    assert.equal(details.total, 3)
+    const rendered = toolsFixture().rename_identifier.output.render({}, details)[0].text
+    assert.match(rendered, /Patch available in \.input/)
+    assert.doesNotMatch(rendered, /Begin Patch/)
+    await assert.rejects(run({ ...args, include_patch: true, apply: true }, read), /preview only/)
+  }
 })

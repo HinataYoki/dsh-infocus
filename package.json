@@ -2,7 +2,13 @@
   "name": "dsh-infocus",
   "version": "0.1.1",
   "license": "MIT",
-  "description": "A focused PTC preset for DeepSeek Harness with concise guidance, shared reads and compact tool output",
+  "description": "DeepSeek Harness PTC preset for AI coding agents with shared file reads, compact tool output, contextual search and verified multi-file edits.",
+  "homepage": "https://github.com/HinataYoki/dsh-infocus#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HinataYoki/dsh-infocus.git"
+  },
+  "bugs": "https://github.com/HinataYoki/dsh-infocus/issues",
   "type": "module",
   "main": "./src/index.js",
   "exports": {
@@ -12,7 +18,10 @@
   },
   "files": ["src/*.js", "cordis.patch.yml", "README.md", "LICENSE"],
   "engines": { "node": ">=22.19.0" },
-  "keywords": ["dsh-plugin", "deepseek-harness"],
+  "keywords": [
+    "dsh-plugin", "deepseek-harness", "dsh", "ptc", "programmatic-tool-calling",
+    "coding-agent", "context-management", "token-efficiency", "multi-file-editing"
+  ],
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
   "scripts": {
     "test": "node --test test/*.test.js",

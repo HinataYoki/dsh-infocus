@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { markChild } from './activity.js'
 
 export const fileBytes = 1024 * 1024
 const fileLines = 20_000
@@ -140,6 +141,7 @@ export function hostPages(tools, exec, check, continuations) {
       schema: exec.schema, arguments: { file_path: exec.arguments.file_path, offset },
     })
     const continuation = {}
+    markChild(prepared.exec, exec)
     if (prepared.kind === 'dispatch') continuations.set(prepared.exec, continuation)
     const outcome = prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared
     const result = await pipeline.complete(prepared.exec, outcome)

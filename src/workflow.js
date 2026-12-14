@@ -54,7 +54,10 @@ function build(files, transform) {
 export async function executeChange(label, args, prepared, call, read, evidence) {
   const { plan: { input, total, changes }, expected, reused } = prepared
   const summary = { total, changes: structuredClone(changes), ...(reused ? { reused } : {}) }
-  if (args.apply !== true) return { ...summary, status: 'preview', checked: 0 }
+  if (args.apply !== true) {
+    return { ...summary, status: 'preview', checked: 0, ...(args.include_patch ? { input } : {}) }
+  }
+  if (args.include_patch) throw new Error('include_patch is for preview only. No files changed.')
   if (args.test && call.available && !call.available('pwsh')) throw new Error('pwsh unavailable. No files changed.')
   try {
     const report = await call('apply_patch', { input })
@@ -82,22 +85,4 @@ export async function executeChange(label, args, prepared, call, read, evidence)
     call.signal?.throwIfAborted()
     return { ...result, status: 'test_error', testResult: { exit: 'unknown', output: prefix(error.message, 1000) } }
   }
-}
-
-// Scope the receipt to the exact verified snapshot. Tests can change files.
-export function receipt(value, args = {}) {
-  const { status, total, checked, changes, testResult, reused, remaining } = value
-  const summary = 'Replacements: ' + total + '. Changed files: ' + changes.length + '.' + (reused ? ' Reused plan.' : '')
-  if (status === 'preview') return 'Preview only. No files changed. No test run.\nPlanned ' + summary
-  const residual = remaining === undefined ? '' : ' Old identifiers remaining there: ' + remaining + '.'
-  const verified = 'Text verified in ' + checked + ' candidate files before tests.' + residual
-  if (!testResult) return verified + ' No test run.\n' + summary
-  const command = args.test ? ' pwsh ' + prefix(JSON.stringify(args.test), 200) : ''
-  const outcome = status + ' (exit ' + testResult.exit + ').' + command
-  return [verified, summary, outcome, testResult.output].filter(Boolean).join('\n')
-}
-
-export function renderChange(value, args) {
-  const paths = value.changes.map(({ path, numbers }) => path + ': ' + numbers.join(', '))
-  return prefix([receipt(value, args), ...paths].join('\n'), 4096)
 }

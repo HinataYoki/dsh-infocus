@@ -1,5 +1,6 @@
 import { hostCalls, isInternal } from './code-tools.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { activity, ReadPool } from './activity.js'
 import { createCompletion, fileBytes, hostPages } from './complete.js'
 
 export const name = 'infocus-reads'
@@ -7,7 +8,7 @@ export const inject = ['infocusUpstream', 'tools']
 
 const maxSize = 2 * 1024 * 1024
 const snapshotBytes = 4 * 1024 * 1024
-const readOnly = new Set(['read', 'grep', 'glob', 'outline', 'batch_read', 'search_context', 'plan_rename'])
+const readOnly = new Set(['read', 'grep', 'glob', 'read_files', 'grep_context'])
 
 // Only share immutable text. Authorization, stat, rendering and range selection
 // still run per invocation. A fresh generation fences outstanding reads at writes.
@@ -59,17 +60,23 @@ export async function compatibleCall(name, args, call) {
   return { value: { ...result, matches } }
 }
 
-export function createReadLayer(files, tools, { executionCompat = true, outputDenoise = false } = {}) {
+export function createReadLayer(files, tools, { executionCompat = true, outputDenoise = false, parallelReads = 10 } = {}) {
   const active = new AsyncLocalStorage()
   const programs = new Map()
   const scopes = new WeakMap()
+  const snapshots = new WeakMap()
   const continuations = new WeakMap()
   const { complete, preview, release } = createCompletion(files, (exec, check) => hostPages(tools, exec, check, continuations), !outputDenoise)
 
   async function dispatch(exec, next) {
     if (exec.name === 'run_code' && exec.token) {
       if (!exec.host && exec.agent?.session) {
-        scopes.set(exec.token, { agent: exec.agent, current: generation(), barriers: 0 })
+        let state = snapshots.get(exec.agent)
+        if (!state) {
+          state = { current: generation() }
+          snapshots.set(exec.agent, state)
+        }
+        scopes.set(exec.token, { agent: exec.agent, state, barriers: 0, pool: new ReadPool(parallelReads) })
       }
       try { return await next() } finally {
         scopes.delete(exec.token)
@@ -77,11 +84,18 @@ export function createReadLayer(files, tools, { executionCompat = true, outputDe
       }
     }
     const scope = scopes.get(exec.parent?.token)
+    if (scope && exec.name === 'read' && !exec.host && !continuations.has(exec)) {
+      const stats = activity(exec.parent.token)
+      return scope.pool.run(exec.signal, async () => {
+        if (stats) stats.peakReads = Math.max(stats.peakReads, ++stats.active)
+        try { return await invoke(exec, next, scope) } finally { if (stats) stats.active-- }
+      })
+    }
     if (scope && !readOnly.has(exec.name)) {
-      scope.current = undefined
+      scope.state.current = undefined
       scope.barriers++
       try { return await invoke(exec, next) } finally {
-        if (--scope.barriers === 0) scope.current = generation()
+        if (--scope.barriers === 0) scope.state.current = generation()
       }
     }
     return invoke(exec, next, scope)
@@ -90,7 +104,7 @@ export function createReadLayer(files, tools, { executionCompat = true, outputDe
   async function invoke(exec, next, scope) {
     if (executionCompat && (exec.name === 'apply_patch' || exec.name === 'grep') && exec.parent?.token &&
         exec.agent?.session && !exec.host && !exec.parent.host && !isInternal(exec) &&
-        exec.definition && tools?.selectRoot(exec.agent)?.binding?.(exec.name, exec.agent, exec.toolStep) === exec.definition) {
+        exec.definition && tools?.selectRoot?.(exec.agent)?.binding?.(exec.name, exec.agent, exec.toolStep) === exec.definition) {
       const result = await compatibleCall(exec.name, exec.arguments, hostCalls(tools, exec))
       if (result) return result
     }
@@ -98,7 +112,7 @@ export function createReadLayer(files, tools, { executionCompat = true, outputDe
     const args = exec.arguments
     const continuation = continuations.get(exec)
     const whole = !continuation && args?.file_path && args.offset === undefined && args.limit === undefined
-    const snapshot = scope?.agent === exec.agent ? scope.current : undefined
+    const snapshot = scope?.agent === exec.agent ? scope.state.current : undefined
     const call = { agent: exec.agent, token: exec.parent.token, whole, continuation, snapshot, scope }
     if (!whole && !continuation) return active.run(call, next)
     return active.run(call, async () => {
@@ -129,6 +143,8 @@ export function createReadLayer(files, tools, { executionCompat = true, outputDe
   async function stat(target, signal) {
     const call = active.getStore()
     if (!call) return files.stat(target, signal)
+    const stats = activity(call.token)
+    if (stats) stats.stats++
     const check = {}
     call.check = check
     const info = await files.stat(target, signal)
@@ -138,6 +154,8 @@ export function createReadLayer(files, tools, { executionCompat = true, outputDe
 
   async function readRegular(path, options) {
     const call = active.getStore()
+    const stats = activity(call?.token)
+    if (stats) stats.regularLoads++
     const result = await files.readRegular(path, options)
     if ((call?.whole || call?.continuation) && result.target) {
       const check = call.check = {}
@@ -149,19 +167,25 @@ export function createReadLayer(files, tools, { executionCompat = true, outputDe
 
   async function readText(target, signal) {
     const call = active.getStore()
+    const stats = activity(call?.token)
+    const load = signal => {
+      if (stats) stats.textLoads++
+      return files.readText(target, signal)
+    }
     const check = call?.check
-    if (!signal || !check || check.target !== target || check.signal !== signal) return files.readText(target, signal)
+    if (!signal || !check || check.target !== target || check.signal !== signal) return load(signal)
     signal.throwIfAborted()
     const key = JSON.stringify([target.targetKey, target.displayPath, check.version, check.size])
     const snapshot = call.snapshot
-    if (call.scope && (!snapshot || snapshot !== call.scope.current)) {
-      const text = await files.readText(target, signal)
+    if (call.scope && (!snapshot || snapshot !== call.scope.state.current)) {
+      const text = await load(signal)
       signal.throwIfAborted()
       if (call.whole && check.size <= fileBytes) check.text = text
       return text
     }
     const cached = snapshot?.texts.get(key)
     if (cached !== undefined) {
+      if (stats) stats.cached++
       if (call.whole && check.size <= fileBytes) check.text = cached
       return cached
     }
@@ -169,10 +193,11 @@ export function createReadLayer(files, tools, { executionCompat = true, outputDe
     const owner = snapshot ?? call.token
     const pending = programs.get(owner) ?? new Map()
     let entry = pending.get(key)
-    if (entry && (entry.agent !== call.agent || entry.controller.signal.aborted)) return files.readText(target, signal)
+    if (entry && (entry.agent !== call.agent || entry.controller.signal.aborted)) return load(signal)
+    if (entry && stats) stats.joined++
     if (!entry) {
       const controller = new AbortController()
-      const promise = Promise.resolve().then(() => files.readText(target, controller.signal)).finally(() => {
+      const promise = Promise.resolve().then(() => load(controller.signal)).finally(() => {
         pending.delete(key)
         if (!pending.size) programs.delete(owner)
       })

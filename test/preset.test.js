@@ -179,12 +179,12 @@ test('focus_ptc always publishes one fixed run_code prompt', async () => {
   const [section] = sections
   assert.equal(section.text({ toolStep: { declarations: [] } }), '')
   assert.equal(section.text({ toolStep: { declarations: [{ name: 'run_code' }] } }), guidance)
-  assert.match(guidance, /one run_code when safe.*independent inputs in parallel/)
+  assert.match(guidance, /Silently assess scope.*simple tasks directly.*parallelize independent reads/)
   assert.match(guidance, /byte caps.*actual last line number \+ 1 until totalLines/)
   assert.match(guidance, /stop on gaps, stalled reads or truncated lines/)
-  assert.match(guidance, /Check all requirements together.*Reuse unchanged inputs and passing checks/)
-  assert.match(guidance, /Stop on ambiguity or partial effects.*deliver immediately/)
-  assert.doesNotMatch(guidance, /deepseek|glm|\d+\s*(turns?|attempts?|requests?)|batch_read|plan_rename|tools\.change/i)
+  assert.match(guidance, /requested criteria and tests.*Reuse unchanged inputs and passing checks/)
+  assert.match(guidance, /Recheck affected parts.*Deliver once verified/)
+  assert.doesNotMatch(guidance, /deepseek|glm|\d+\s*(turns?|attempts?|requests?)|read_files|rename_identifier|replace_many|one run_code|load_tools/i)
 })
 
 test('code tools stay local to enabled file tools, with a separate opt-out', async () => {
@@ -268,4 +268,18 @@ test('execution compatibility, advanced tools and extra output processing are in
     assert.equal(rows.find(r => r.name === sdkUrl).config, undefined)
   }
   for (const key of ['executionCompat', 'outputDenoise']) await assert.rejects(registerPreset(subject.ctx, { [key]: 'false' }), TypeError)
+})
+
+test('the preset keeps the native registry and only enables metrics on request', async () => {
+  const registry = { name: registryName, config: { maxParallelSubCalls: 3 } }
+  const provider = { name: '@deepseek-ai/dsh-ptc-runtime-node' }
+  for (const metrics of [false, true]) {
+    const subject = fixture([preset([registry, { name: filesName }]), { options: provider }])
+    await registerPreset(subject.ctx, { metrics })
+    const rows = subject.definitions[0].plugins
+    assert.deepEqual(rows[0], registry)
+    assert.equal(rows[1].config[1].config[0].config.parallelReads, 3)
+    assert.equal(!!rows.at(-1).config.metrics, metrics)
+    assert.ok(!rows.some(row => row.name === provider.name))
+  }
 })

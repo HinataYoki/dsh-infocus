@@ -170,6 +170,39 @@ function searchPage(name, args, value, text, enhanced) {
     rows = content.split('\n').map(path => ({ path }))
     if (rows.some(row => !paths.has(row.path))) return text
   }
+  return sampleSearch(rows, grep, head, tail, text)
+}
+
+// A full inspection of grep.matches bypasses the host's rendered search page.
+// Share its display budget without changing the array available to the program.
+export function matchPreview(hits, pattern, fallback, includePath = true) {
+  // A broad alternative can crowd out every occurrence of a rarer term.
+  // Only count plain literals, never execute a search expression as JS.
+  const rare = new Map()
+  if (typeof pattern === 'string' && /^\^?[\p{L}\p{N}_ -]{1,64}(?:\|\^?[\p{L}\p{N}_ -]{1,64}){1,15}$/u.test(pattern)) {
+    for (const term of new Set(pattern.split('|').map(s => s.replace(/^\^/, '')))) {
+      const found = []
+      for (const [i, hit] of hits.entries()) {
+        if (hit.line.includes(term)) found.push(i)
+        if (found.length > 8) break
+      }
+      if (found.length <= 8) for (const i of found) rare.set(i, term)
+    }
+  }
+  let group = 0
+  const rows = hits.map(({ path, lineNumber, line }, i) => {
+    const first = !i || hits[i-1].path !== path
+    if (first) group++
+    const diagnostic = classify(line)
+    return {
+      path: includePath ? path : '', first, group, evidence: diagnostic || rare.has(i),
+      line: lineNumber + ': ' + grepExcerpt(line, rare.get(i) ?? pattern, diagnostic),
+    }
+  })
+  return sampleSearch(rows, true, '', '', fallback)
+}
+
+function sampleSearch(rows, grep, head, tail, text) {
   let remaining = budget - Buffer.byteLength(head) - Buffer.byteLength(tail) - 96
   if (remaining < 128) return text
   const chosen = new Set()
@@ -181,11 +214,11 @@ function searchPage(name, args, value, text, enhanced) {
     for (const index of spread(candidates)) {
       if (remaining < 3) break
       if (chosen.has(index)) continue
-      const { path, line } = rows[index]
-      const cost = (groups.has(path) ? 0 : Buffer.byteLength(path) + 2) + (grep ? Buffer.byteLength(line) + 1 : 0)
+      const { path, line, group = path } = rows[index]
+      const cost = (groups.has(group) ? 0 : Buffer.byteLength(path) + 2) + (grep ? Buffer.byteLength(line) + 1 : 0)
       if (cost > remaining) continue
       remaining -= cost
-      if (grep) groups.add(path)
+      if (grep) groups.add(group)
       chosen.add(index)
     }
   }
@@ -193,7 +226,7 @@ function searchPage(name, args, value, text, enhanced) {
   let previous
   for (const index of [...chosen].sort((left, right) => left - right)) {
     const { path, line } = rows[index]
-    if (!grep || previous !== path) sample.push(grep && previous !== undefined ? `\n${path}` : path)
+    if (!grep || (path && previous !== path)) sample.push(grep && previous !== undefined ? `\n${path}` : path)
     if (grep) sample.push(line)
     previous = path
   }
@@ -340,4 +373,28 @@ export function compactBlocks(name, args, value, blocks, enhanced = true) {
   if (name === 'glob' || name === 'grep') text = searchPage(name, args, value, text, enhanced)
   if (name === 'pwsh' || name === 'bash') text = shell(value, text, enhanced)
   return text === block.text ? blocks : [{ ...block, text }]
+}
+
+// Scope the receipt to the exact verified snapshot. Tests can change files.
+export function receipt(value, args = {}) {
+  const { status, total, checked, changes, testResult, reused, remaining } = value
+  const summary = 'Replacements: ' + total + '. Changed files: ' + changes.length + '.' + (reused ? ' Reused plan.' : '')
+  if (status === 'preview') {
+    const detail = value.input === undefined ? '' : ' Patch available in .input.'
+    return 'Preview only. No files changed. No test run.' + detail + '\nPlanned ' + summary
+  }
+  const residual = remaining === undefined ? '' : ' Old identifiers remaining there: ' + remaining + '.'
+  const verified = 'Text verified in ' + checked + ' candidate files before tests.' + residual
+  if (!testResult) return verified + ' No test run.\n' + summary
+  const command = args.test ? ' pwsh ' + prefix(JSON.stringify(args.test), 200) : ''
+  const outcome = status + ' (exit ' + testResult.exit + ').' + command
+  const next = status === 'passed'
+    ? ' Covers this command only.'
+    : status === 'test_failed' ? ' Fix affected parts, then recheck them.' : ''
+  return [verified, summary, outcome + next, testResult.output].filter(Boolean).join('\n')
+}
+
+export function renderChange(value, args) {
+  const paths = value.changes.map(({ path, numbers }) => path + ': ' + numbers.join(', '))
+  return prefix([receipt(value, args), ...paths].join('\n'), 4096)
 }

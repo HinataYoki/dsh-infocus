@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { inspect } from 'node:util'
 import { apply } from '../src/hooks.js'
-import { programBytes } from '../src/output.js'
+import { programBytes, ProgramOutput } from '../src/output.js'
 
 function setup() {
   let post
@@ -131,6 +131,65 @@ test('only consecutive published full previews in the same session can fold, and
   assert.equal(await run('changed'), undefined)
 })
 
+test('cross-program reuse requires a whole preview, never a diagnostic or incomplete result', async () => {
+  let post
+  apply({ on: (_, handler) => { post = handler } }, { outputDenoise: true })
+  const text = 'evidence '.repeat(60)
+  async function run({ name = 'grep', previous = text, current = text, value = {} } = {}) {
+    const token = Symbol()
+    const agent = { session: { events: [
+      { type: 'tool/result', data: { message: { content: [{ type: 'text', text: previous }] } } },
+    ] } }
+    const next = () => ({ kind: 'accept' })
+    await post({ name, agent, parent: { token } }, { value, content: [{ type: 'text', text }] }, next)
+    const result = await post({ name: 'run_code', token, agent },
+      { value: { logs: [current] }, content: [{ type: 'text', text: current }] }, next)
+    return result.content?.[0].text ?? current
+  }
+  assert.match(await run(), /identical to an earlier preview/)
+  assert.equal(await run({ previous: 'Error: ' + text }), text)
+  assert.equal(await run({ current: 'Mismatch: ' + text }), 'Mismatch: ' + text)
+  assert.equal(await run({ value: { incomplete: 'denied' } }), text)
+  assert.equal(await run({ name: 'pwsh', value: { exitCode: 1 } }), text)
+})
+
+test('a large unchanged preview is reused across programs only while it remains in this turn', async () => {
+  let post
+  apply({ on: (_, handler) => { post = handler } }, { outputDenoise: true })
+  const session = { events: [] }
+  const agent = { session }
+  const next = () => ({ kind: 'accept' })
+  const lines = Array.from({ length: 300 }, (_, i) => `row ${i + 1} ` + 'x'.repeat(32))
+  const value = { path: 'src/large.js', offset: 1, totalLines: lines.length, lines }
+  const full = '<path>src/large.js</path>\n<type>file</type>\n<content>\n' +
+    lines.map(line => line.number + ': ' + line.text).join('\n') + '\n(End of file - total 300 lines)\n</content>'
+  async function run() {
+    const token = Symbol()
+    const args = { file_path: 'src/large.js' }
+    const child = await post({ name: 'read', agent, arguments: args, parent: { token } },
+      { value, content: [{ type: 'text', text: full }] }, next)
+    const original = child.content?.[0].text ?? full
+    const content = [{ type: 'text', text: original }]
+    const result = await post({ name: 'run_code', token, agent }, { value: { logs: [original] }, content }, next)
+    const text = (result.content ?? content)[0].text
+    session.events.push({ type: 'tool/result', data: { message: { content: result.content ?? content } } })
+    return text
+  }
+  const first = await run()
+  assert.match(first, /<path>src\/large\.js<\/path>/)
+  assert.ok(Buffer.byteLength(first) <= 4096)
+  const repeated = await run()
+  assert.match(repeated, /identical to an earlier preview in this turn/)
+  assert.ok(Buffer.byteLength(repeated) < 256)
+  assert.deepEqual(value.lines, lines)
+  session.events.push({ type: 'turn/end' })
+  assert.match(await run(), /<path>src\/large\.js<\/path>/)
+  session.events.push({ type: 'compaction/summary', data: {} })
+  assert.match(await run(), /<path>src\/large\.js<\/path>/)
+  session.events.push({ type: 'context/pruned' })
+  assert.match(await run(), /<path>src\/large\.js<\/path>/)
+})
+
 test('compact whole grep arrays without altering inspected data or selected rows', async () => {
   let post
   apply({ on: (_, handler) => { post = handler } }, { outputDenoise: true })
@@ -144,6 +203,40 @@ test('compact whole grep arrays without altering inspected data or selected rows
   assert.ok(result.content[0].text.startsWith('a\n1: match0\n'))
   assert.ok(result.content[0].text.endsWith('25: match24\n'+logs[1]))
   assert.equal(JSON.stringify(matches), original)
+})
+
+test('large exact grep echoes retain diagnostics and counts without touching selections or incomplete searches', async () => {
+  const matches = Array.from({ length: 500 }, (_, i) => ({
+    path: 'a.js', lineNumber: i+1, line: i === 301 ? 'error: 数据' : 'sample ' + i + ' xyz'.repeat(12),
+  }))
+  matches[187].line = 'rare branch'
+  const originals = structuredClone(matches)
+  const numbered = matches.map(m => m.lineNumber + ': ' + m.line).join('\n') + '\n'
+  for (const text of [numbered, JSON.stringify(matches)+'\n', inspect(matches, { maxArrayLength: null })+'\n']) {
+    for (const incomplete of [undefined, 'unavailable']) {
+      let post
+      apply({ on: (_, handler) => { post = handler } }, { outputDenoise: true })
+      const token = Symbol()
+      const accept = { kind: 'accept' }
+      const next = () => accept
+      await post({ name: 'grep', arguments: { pattern: 'sample|error|rare branch' }, parent: { token } }, {
+        value: { matches, incomplete }, content: [{type:'text',text:'matches'}],
+      }, next)
+      const logs = [text, numbered.slice(0, 5000), 'total 500\n']
+      const result = await post({ name: 'run_code', token }, {
+        value: { logs }, content: [{ type:'text', text:logs.join('') }],
+      }, next)
+      if (incomplete) { assert.equal(result, accept); continue }
+      const out = result.content[0].text
+      assert.ok(out.endsWith(logs.slice(1).join('')))
+      const preview = out.slice(0, -logs.slice(1).join('').length)
+      assert.ok(Buffer.byteLength(preview) <= 4096)
+      assert.match(preview, /302: error: 数据/)
+      assert.match(preview, /188: rare branch/)
+      assert.match(preview, /of 500 rendered matches/)
+    }
+  }
+  assert.deepEqual(matches, originals)
 })
 
 test('short successful stdout folds repeated rows and retains host footer, but failures stay intact', async () => {
@@ -178,13 +271,14 @@ test('recognize complete labeled file echoes but preserve transformations, parti
   const raw = lines.join('\n')+'\n'
   const labeled = '===== src/a.js =====\n'+raw
   const mixed = ['total: 3\n'+raw, labeled+'total 4\n', labeled.replace('line 250','value 9')]
-  const args = {files:[{path:'src/a.js',lines}]}
-  assert.equal(await echo('batch_read',args,mixed),mixed.join(''))
-  const folded = await echo('batch_read',args,[labeled,'total 400\n'])
+  const args = [{path:'src/a.js',lines}]
+  assert.equal(await echo('read_files',args,mixed),mixed.join(''))
+  const folded = await echo('read_files',args,[labeled,'total 400\n'])
   assert.match(folded,/file echo omitted/)
-  assert.match(await echo('batch_read',args,['src/a.js '+raw]), /file echo omitted/)
+  assert.equal(await echo('read_files',[{ ...args[0], outline: true }],[labeled]),labeled)
+  assert.match(await echo('read_files',args,['src/a.js '+raw]), /file echo omitted/)
   const extra = 'src/a.js result: '+raw
-  assert.equal(await echo('batch_read',args,[extra]),extra)
+  assert.equal(await echo('read_files',args,[extra]),extra)
   assert.match(folded,/line 399 +\ntotal 400/)
   assert.equal(await echo('read',{lines:lines.map((text,i)=>({text,number:i+1})),offset:1,totalLines:400,path:'src/a.js'},[labeled],{limit:400}),labeled)
 })
@@ -221,12 +315,12 @@ test('multi-file fragments keep external annotations and ignore ambiguous matche
   const files = ['a','b','c','d'].map(path => ({path, lines:Array.from({length:300},(_,i)=>({number:i+1,text:path+' line '+i+' value'}))}))
   const body = files.map(f=>f.lines.map(l=>l.text).join('\n'))
   const log = body.map((s,i)=>'computed '+i+'\n'+s).join('\n\n')+'\nanswer=1158\n'
-  const result = await echo('batch_read',{files},[log])
+  const result = await echo('read_files',files,[log])
   assert.match(result,/file fragment omitted/)
   for (let i=0;i<4;i++) assert.ok(result.includes('computed '+i))
   assert.ok(result.endsWith('answer=1158\n'))
   const modified = body[0].replace('line 150','answer 42')+'\n'+body[1]+'\n'
-  assert.equal(await echo('batch_read',{files},[modified]),modified)
+  assert.equal(await echo('read_files',files,[modified]),modified)
 })
 
 test('projected operations and nested changes preserve computed fields and modified snapshots', async () => {
@@ -259,7 +353,7 @@ test('verify consecutive labels against every original row, including padding an
     for (const value of altered) assert.equal(await echo('read',file,[value]),value)
     assert.equal(await echo('read',{...file,totalLines:301},[body]),body)
     const named = file.path+' '+body
-    const namedResult = await echo('batch_read',{files:[file]},[named])
+    const namedResult = await echo('read_files',[file],[named])
     assert.match(namedResult,/numbered file omitted/)
     assert.ok(namedResult.startsWith(file.path+'\n') && namedResult.includes(format(lines[0])) && namedResult.includes(format(lines.at(-1))))
   }
@@ -272,7 +366,7 @@ test('string and object arrays with paths share the budget, selected rows remain
   for (const form of forms) {
     const show = a=>file.path+' '+inspect(a,{maxArrayLength:null})+'\n'
     const selected = show(form.slice(60,190))
-    const result = await echo('batch_read',{files:[file]},[show(form),selected])
+    const result = await echo('read_files',[file],[show(form),selected])
     assert.match(result,/^my path\/file.js\n[\s\S]+lines array omitted/)
     assert.ok(result.endsWith(selected))
   }
@@ -294,4 +388,13 @@ test('fold only verified success runs, preserving diagnostics, totals, stderr an
     const mixed = [pass, log+'sum=42',log.replace('example 25','user calculation')]
     assert.equal(await echo(name,result,mixed),mixed.join(''))
   }
+})
+
+test('output truncation has priority even for recognized repeated content', () => {
+  const text = 'abc'.repeat(500)+'\n'
+  const content = [{type:'text',text}]
+  const output = new ProgramOutput()
+  output.remember({ name:'grep' },{ value:{matches:[]},content:[] },content)
+  const blocks = [{type:'text',text:text+text},{type:'text',text:'warning'}]
+  assert.equal(output.compact({value:{logs:[text,text],outputTruncated:true},content:blocks}),blocks)
 })

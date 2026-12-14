@@ -63,16 +63,39 @@ test('use the downstream SDK and leave unrecognized, edited or inactive declarat
 test('SDK shares only identical helper output types and preserves downstream changes', async () => {
   const { notes } = await import('../src/code-tools.js')
   const render = fixture()
-  const names = ['outline', 'batch_read']
+  const names = ['grep_context', 'read_files']
   const args = names.map(k => '  /** ' + notes[k] + ' */\n  ' + k + ': {\n    path: string;\n  };').join('\n')
   const returns = names.map(k => '  ' + k + ': {\n    length: number;\n  };').join('\n')
   const make = body => ({ sections: [{ ...sdk, text: 'interface ToolArgsMap {\n' + args + '\n}\n\ninterface ToolOutputMap {\n' + body + '\n}' }] })
   const first = await render(make(returns))
-  assert.ok(first.sections[0].text.includes('batch_read: ToolOutputMap["outline"];'))
+  assert.ok(first.sections[0].text.includes('read_files: ToolOutputMap["grep_context"];'))
   assert.equal(await render(first), first)
   const distinct = await render(make(returns.replace('length:', 'count:')))
   assert.ok(!distinct.sections[0].text.includes('ToolOutputMap['))
+  const files = await render(make(returns.replace(/  };$/, '  }[];')))
+  assert.ok(files.sections[0].text.includes('read_files: { length: number }[];'))
+  assert.ok(!files.sections[0].text.includes('ToolOutputMap['))
   const custom = make(returns)
-  custom.sections[0].text = custom.sections[0].text.replace(notes.outline, 'External description')
-  assert.ok((await render(custom)).sections[0].text.includes('outline: {\n    path: string;'))
+  custom.sections[0].text = custom.sections[0].text.replace(notes.grep_context, 'External description')
+  assert.ok((await render(custom)).sections[0].text.includes('grep_context: {\n    path: string;'))
+})
+
+test('identical large generated returns share a type without changing fields or extension comments', async () => {
+  const render = fixture()
+  const body = `{
+    record: null;
+  } | {
+    record: {
+      id: string;
+      revision: number;
+      state: "ready" | "waiting";
+    };
+  }`
+  const input = text.replace('  todo_write: string;', `  a: ${body};\n  b: ${body};\n  c: ${body.replace('ready', 'done')};`)
+  const make = text => ({ sections: [{ ...sdk, text }] })
+  const result = await render(make(input))
+  assert.ok(result.sections[0].text.includes(`  a: ${body};\n  b: ToolOutputMap["a"];\n  c: ${body.replace('ready', 'done')};`))
+  assert.equal(await render(result), result)
+  const commented = input.replaceAll('id: string;', '/** custom */ id: string;')
+  assert.ok(!(await render(make(commented))).sections[0].text.includes('ToolOutputMap['))
 })

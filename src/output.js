@@ -1,7 +1,6 @@
-import { receipt } from './workflow.js'
 import { createHash } from 'node:crypto'
 import { inspect } from 'node:util'
-import { classify } from './presentation.js'
+import { classify, matchPreview, receipt } from './presentation.js'
 import { truncated } from './complete.js'
 
 export const programBytes = 12 * 1024
@@ -105,9 +104,9 @@ class EchoIndex {
       if (patch && this.#changes.size && bytes <= 512 * 1024) this.#reports.push(structuredClone(value.operations))
     }
     if (name === 'read' && (value.offset !== 1 || value.lines?.length !== value.totalLines)) return
-    if (name === 'batch_read' || name === 'read') {
-      for (const { path, lines, offset, totalLines } of name === 'read' ? [value] : value.files) {
-        if (!Array.isArray(lines) || (offset ?? 1) !== 1 || (totalLines ?? lines.length) !== lines.length ||
+    if (name === 'read_files' || name === 'read') {
+      for (const { path, lines, offset, totalLines, outline } of name === 'read' ? [value] : value) {
+        if (outline || !Array.isArray(lines) || (offset ?? 1) !== 1 || (totalLines ?? lines.length) !== lines.length ||
             lines.some((l,i) => typeof l !== 'string' && (l?.number !== i+1 || typeof l.text !== 'string' || truncated(l)))) continue
         this.file(path, lines.map(l => l.text ?? l).join('\n'))
       }
@@ -298,9 +297,24 @@ export class ProgramOutput {
   #substitutions = new Map()
   #matches = []
   #receipts = []
+  #earlier = new Set()
 
   repeatable(text) {
     return Buffer.byteLength(text) <= 4096 && this.#repeatable.has(digest(text))
+  }
+  reuseEarlier(text) {
+    if (typeof text === 'string' && text.length >= 256 && this.#earlier.size < 16) this.#earlier.add(text)
+  }
+  reuse(content, logs) {
+    if (!this.#earlier.size || content.length !== 1 || content[0].type !== 'text' ||
+        typeof content[0].text !== 'string') return content
+    // Never substitute a substring of a diagnostic or a computed value.
+    if (!Array.isArray(logs) || logs.join('') !== content[0].text) return content
+    const text = logs.map(log => {
+      if (!this.#earlier.has(log) && !(log.endsWith('\n') && this.#earlier.has(log.slice(0, -1)))) return log
+      return '[InFocus: identical to an earlier preview in this turn.]' + (log.endsWith('\n') ? '\n' : '')
+    }).join('')
+    return text === content[0].text ? content : [{ ...content[0], text }, ...content.slice(1)]
   }
   #bytes = 0
 
@@ -311,13 +325,10 @@ export class ProgramOutput {
     if (exec.name !== 'read' || (exec.arguments?.offset === undefined && exec.arguments?.limit === undefined)) {
       this.#echoes.record(exec.name, result.value)
     }
-    if (exec.name === 'change' || exec.name === 'rename') {
+    if (exec.name === 'replace_many' || exec.name === 'rename_identifier') {
       if (result.value.testResult && this.#receipts.length < 8) {
         this.#receipts.push(receipt(result.value, exec.arguments) + '\n')
       }
-      return
-    }
-    if (exec.name === 'plan_rename') {
       const plan = result.value
       if (plan.input?.length > 1024 && this.#substitutions.size < 16) {
         for (const space of [0, 2]) this.#substitutions.set(digest(JSON.stringify(plan, null, space) + '\n'), text + '\n')
@@ -326,12 +337,12 @@ export class ProgramOutput {
     }
     if (exec.name === 'grep' && result.value.incomplete === undefined) {
       const hits = result.value.matches
-      if (Array.isArray(hits) && hits.length <= 250 && hits.every(hit => typeof hit.path === 'string' &&
+      if (Array.isArray(hits) && hits.length <= 8192 && hits.every(hit => typeof hit.path === 'string' &&
           Number.isSafeInteger(hit.lineNumber) && typeof hit.line === 'string' &&
           !/[\r\n]/.test(hit.path + hit.line) && Object.keys(hit).length === 3)) {
         const bytes = Buffer.byteLength(JSON.stringify(hits))
         if (bytes >= 512 && this.#bytes + bytes <= 4 * 1024 * 1024) {
-          this.#matches.push(structuredClone(hits))
+          this.#matches.push({ hits: structuredClone(hits), pattern: exec.arguments?.pattern })
           this.#bytes += bytes
         }
       }
@@ -354,6 +365,7 @@ export class ProgramOutput {
 
   compact(result) {
     const { content, value } = result
+    if (value?.outputTruncated) return content
     const logs = value?.logs
     if (this.#receipts.length && Array.isArray(logs) && logs.length === 0 &&
         content.every(b => b.type === 'text')) {
@@ -364,8 +376,10 @@ export class ProgramOutput {
     this.#echoes.projections(logs, this.#substitutions)
     // Match whole unmodified inspections. Keep row order, line numbers and
     // literal values, dropping repeated field labels and duplicate paths.
-    if (logs.some(text => text.startsWith('[') && text.length >= 512)) {
-      for (const hits of this.#matches) {
+    if (this.#matches.length && logs.some(text => /^(?:\[|\d+: )/.test(text) && Buffer.byteLength(text) >= 512)) {
+      const wanted = new Set(logs.filter(t => /^(?:\[|\d+: )/.test(t) && Buffer.byteLength(t) >= 512).map(digest))
+      const arrays = logs.some(t => t.startsWith('['))
+      for (const { hits, pattern } of this.#matches) {
         let path
         const rows = []
         for (const hit of hits) {
@@ -373,8 +387,21 @@ export class ProgramOutput {
           rows.push(hit.lineNumber + ': ' + hit.line)
         }
         const compact = rows.join('\n') + '\n'
-        for (const form of [printed(hits), JSON.stringify(hits) + '\n', JSON.stringify(hits, null, 2) + '\n']) {
-          if (compact.length < form.length) this.#substitutions.set(digest(form), compact)
+        const forms = arrays ? [printed(hits), JSON.stringify(hits) + '\n', JSON.stringify(hits, null, 2) + '\n'] : []
+        // A numbered list is unambiguous only when every hit is from one file.
+        if (hits.every(hit => hit.path === path)) {
+          const numbered = rows.slice(1).join('\n') + '\n'
+          if (Buffer.byteLength(numbered) > entryBytes && wanted.has(digest(numbered))) {
+            const summary = matchPreview(hits, pattern, numbered, false) + '\n'
+            if (summary.length < numbered.length) this.#substitutions.set(digest(numbered), summary)
+          }
+        }
+        let preview
+        for (const form of forms) {
+          const key = digest(form)
+          if (!wanted.has(key)) continue
+          preview ??= Buffer.byteLength(compact) > entryBytes ? matchPreview(hits, pattern, compact) + '\n' : compact
+          if (preview.length < form.length) this.#substitutions.set(key, preview)
         }
       }
     }
@@ -437,7 +464,7 @@ export class ProgramOutput {
   }
 }
 
-function excerpt(text, kind, limit) {
+export function excerpt(text, kind, limit) {
   const bytes = Buffer.from(text)
   let start = Math.floor((limit - 72) / 2)
   let end = bytes.length - start

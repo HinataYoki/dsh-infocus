@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { ReadPool } from '../src/activity.js'
 import { createReadLayer } from '../src/reads.js'
 
 const versioned = { type: 'file', version: 'v1', size: 100 }
@@ -294,6 +295,39 @@ test('sequential snapshots recheck metadata and never survive writes, errors, sc
   assert.equal(await read(), 'text8')
 })
 
+test('verified text survives consecutive programs until a mutation or metadata change', async t => {
+  const agent = { session: {} }
+  const target = { targetKey: 'file:one', displayPath: 'a' }
+  let reads = 0, stats = 0, info = versioned
+  const layer = createReadLayer({
+    stat() { stats++; return info },
+    readText() { return 'text' + ++reads },
+  })
+  t.after(layer.dispose)
+  const program = async (body, owner = { name: 'run_code', token: {}, agent }) =>
+    layer.dispatch(owner, async () => {
+      const { signal } = new AbortController()
+      const read = () => layer.dispatch({ name: 'read', parent: owner, agent: owner.agent }, async () => {
+        await layer.fs.stat(target, signal)
+        return layer.fs.readText(target, signal)
+      })
+      return body(read, owner)
+    })
+  assert.equal(await program(read => read()), 'text1')
+  assert.equal(await program(read => read()), 'text1')
+  assert.deepEqual([stats, reads], [2, 1])
+  assert.equal(await program(async (read, owner) => {
+    await layer.dispatch({ name: 'write', parent: owner }, () => {})
+    return read()
+  }), 'text2')
+  assert.equal(await program(read => read()), 'text2')
+  assert.deepEqual([stats, reads], [4, 2])
+  info = { ...versioned, version: 'v2' }
+  assert.equal(await program(read => read()), 'text3')
+  assert.equal(await program(read => read(), { name: 'run_code', token: {}, agent: { session: {} } }), 'text4')
+  assert.deepEqual([stats, reads], [6, 4])
+})
+
 test('a pending pre-write read cannot populate or join the post-write generation', async t => {
   const gate = Promise.withResolvers()
   const started = Promise.withResolvers()
@@ -321,4 +355,27 @@ test('a pending pre-write read cannot populate or join the post-write generation
     assert.equal(await read(), 'after')
     assert.equal(reads, 2)
   })
+})
+
+test('a single FIFO read budget handles fan-out, failures and queued cancellation without leaked permits', async () => {
+  const pool = new ReadPool(2)
+  let peak=0, active=0
+  const release=Promise.withResolvers()
+  const seen=[]
+  const controllers = Array.from({length:12},()=>new AbortController())
+  const tasks=controllers.map(({signal},i)=>pool.run(signal, async()=>{
+    peak=Math.max(peak,++active)
+    seen.push(i)
+    await release.promise
+    active--
+    if (i===1) throw Error('read failed')
+  }))
+  const settled = Promise.allSettled(tasks)
+  assert.deepEqual(seen,[0,1])
+  controllers[3].abort()
+  release.resolve()
+  assert.equal((await settled).filter(r=>r.status==='rejected').length,2)
+  assert.deepEqual(seen,[0,1,2,4,5,6,7,8,9,10,11])
+  assert.equal(peak,2)
+  await pool.run(controllers[0].signal,()=>{})
 })

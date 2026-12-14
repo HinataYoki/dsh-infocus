@@ -11,7 +11,10 @@ function localReads(row, options) {
       {
         name: 'cordis:group', group: true, isolate: { fs: true },
         config: [{ name: new URL('./reads.js', import.meta.url).href,
-          ...(options.outputDenoise || !options.executionCompat ? { config: { outputDenoise: options.outputDenoise, executionCompat: options.executionCompat } } : {}),
+          ...(options.outputDenoise || !options.executionCompat || options.parallelReads ? { config: {
+            outputDenoise: options.outputDenoise, executionCompat: options.executionCompat,
+            ...(options.parallelReads ? { parallelReads: options.parallelReads } : {}),
+          } } : {}),
         }, row],
       },
     ],
@@ -19,6 +22,8 @@ function localReads(row, options) {
 }
 
 function scopedPlugins(plugins, options) {
+  const limit = plugins.find(row => row.name === registry && !row.disabled)?.config?.maxParallelSubCalls
+  if (Number.isSafeInteger(limit) && limit > 0) options.parallelReads = limit
   const rows = structuredClone(plugins).map(row => {
     if (options.compactTools && optional.has(row.id) && optional.get(row.id) === row.name) return { ...row, disabled: true }
     return localReads(row, options)
@@ -28,17 +33,19 @@ function scopedPlugins(plugins, options) {
     const patch = plugins.some(row => hasReads(row) && (row.config?.applyPatch ?? row.config?.edit) !== false)
     rows.push({ name: new URL('./code-tools.js', import.meta.url).href, config: { search, patch } })
   }
-  if (options.compactTools) rows.push({ name: new URL('./sdk.js', import.meta.url).href, ...(options.toolHints ? { config: { toolHints: true } } : {}) })
+  if (options.compactTools) rows.push({ name: new URL('./sdk.js', import.meta.url).href })
   rows.push({ name: new URL('./guidance.js', import.meta.url).href })
-  rows.push({ name: new URL('./hooks.js', import.meta.url).href, ...(options.outputDenoise ? { config: { outputDenoise: true } } : {}) })
+  const hooks = { ...(options.outputDenoise && { outputDenoise: true }),
+    ...(options.metrics && { metrics: true }) }
+  rows.push({ name: new URL('./hooks.js', import.meta.url).href, ...(Object.keys(hooks).length ? { config: hooks } : {}) })
   return rows
 }
 
 export async function registerPreset(ctx, config = {}) {
   const options = settings(config)
   const registration = ctx.inject(['agentPresets', 'loader'], async owner => {
-    const entries = owner.get('loader').entries()
-    const preset = Array.from(entries).find(({ options, disabled }) =>
+    const entries = Array.from(owner.get('loader').entries())
+    const preset = entries.find(({ options, disabled }) =>
       !disabled && options.name === '@deepseek-ai/dsh-agent-preset' && options.config?.id === 'ptc')
     const plugins = preset?.options.config.plugins
     if (!Array.isArray(plugins) || !plugins.some(row => row.name === registry && row.disabled !== true)) {
@@ -60,7 +67,8 @@ const optional = new Map([
   ['tool-plugin-manager', '@deepseek-ai/dsh-plugin-manager/tools'],
 ])
 
-export const defaults = Object.freeze({ compactTools: true, codeTools: true, toolHints: false, outputDenoise: true, executionCompat: true })
+export const defaults = Object.freeze({ compactTools: true, codeTools: true, outputDenoise: true,
+  executionCompat: true, metrics: false })
 
 function settings(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('Expected InFocus options')
