@@ -1,4 +1,4 @@
-# InFocus for DeepSeek Harness
+# <img src="https://raw.githubusercontent.com/HinataYoki/dsh-infocus/main/assets/infocus.png" width="40" height="40" align="middle" alt=""> InFocus for DeepSeek Harness
 
 **InFocus（`dsh-infocus`）** 是 DeepSeek Harness 的 PTC 增强插件。模型能在一次 `run_code` 中批量读文件、搜索上下文、跨文件修改并核验结果，减少重复读取和冗长回显。
 
@@ -231,6 +231,8 @@ dsh-infocus@0.1.1
 $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
 & $cli plugin --profile desktop add dsh-infocus@0.1.1 --registry=https://registry.npmjs.org
 ```
+
+如果访问 npm 官方源较慢，可将上方命令中的 `--registry=https://registry.npmjs.org` 换成 `--registry=https://registry.npmmirror.com`，无需更改 npm 全局设置。
 
 <details>
 <summary>从 GitHub Release 安装</summary>
