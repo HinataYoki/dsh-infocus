@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { apply as registerPreset } from '../src/index.js'
+import { apply as teach, guidance } from '../src/guidance.js'
+
+const presetName = '@deepseek-ai/dsh-agent-preset'
+const registryName = '@deepseek-ai/dsh-tool-registry-ptc'
+const filesName = '@deepseek-ai/dsh-tool-fs'
+const presentationUrl = new URL('../src/hooks.js', import.meta.url).href
+const upstreamUrl = new URL('../src/upstream.js', import.meta.url).href
+const readsUrl = new URL('../src/reads.js', import.meta.url).href
+const guidanceUrl = new URL('../src/guidance.js', import.meta.url).href
+const sdkUrl = new URL('../src/sdk.js', import.meta.url).href
+const fullTools = { compactTools: false }
+
+function preset(plugins, disabled = false) {
+  return { options: { name: presetName, config: { id: 'ptc', plugins } }, disabled }
+}
+
+function fixture(entries) {
+  const definitions = []
+  const warnings = []
+  const loader = { entries: () => entries.values() }
+  const agentPresets = {
+    register(definition) {
+      definitions.push(definition)
+      return () => {
+        const index = definitions.indexOf(definition)
+        if (index >= 0) definitions.splice(index, 1)
+      }
+    },
+  }
+  const owner = {
+    logger: { warn: message => warnings.push(message) },
+    get(service) {
+      if (service === 'loader') return loader
+      if (service === 'agentPresets') return agentPresets
+      assert.fail(`unexpected service ${service}`)
+    },
+  }
+  const ctx = {
+    inject(keys, callback) {
+      assert.deepEqual(keys, ['agentPresets', 'loader'])
+      return { async await() { return callback(owner) } }
+    },
+  }
+  return { ctx, definitions, warnings }
+}
+
+test('focus_ptc clones the registry and shell graph while adding only scoped reads and presentation', async () => {
+  const registry = { id: 'registry', name: registryName }
+  const files = {
+    id: 'files',
+    name: filesName,
+    config: { read: true, readImage: true, edit: true, applyPatch: true },
+  }
+  const shell = {
+    id: 'shell',
+    name: '@deepseek-ai/dsh-tool-bash',
+    disabled: { __jsExpr: "process.platform === 'win32'" },
+  }
+  const delegation = {
+    id: 'delegation',
+    name: 'cordis:group',
+    group: true,
+    config: [{ id: 'subagent', name: '@deepseek-ai/dsh-tool-subagent' }],
+  }
+  const official = [registry, files, shell, delegation]
+  const before = structuredClone(official)
+  const subject = fixture([preset(official)])
+
+  await registerPreset(subject.ctx, fullTools)
+
+  assert.deepEqual(official, before)
+  assert.equal(subject.warnings.length, 0)
+  assert.equal(subject.definitions.length, 1)
+  const [definition] = subject.definitions
+  assert.equal(definition.id, 'focus_ptc')
+  assert.equal(definition.name, 'InFocus (PTC)')
+  assert.equal(definition.plugins.length, official.length + 2)
+  assert.deepEqual(definition.plugins[0], registry)
+  assert.notEqual(definition.plugins[0], registry)
+
+  const wrapper = definition.plugins[1]
+  assert.equal(wrapper.id, undefined)
+  assert.equal(wrapper.name, 'cordis:group')
+  assert.equal(wrapper.group, true)
+  assert.deepEqual(wrapper.isolate, { infocusUpstream: true })
+  assert.deepEqual(wrapper.config[0], { name: upstreamUrl })
+  assert.equal(wrapper.config[1].id, undefined)
+  assert.equal(wrapper.config[1].name, 'cordis:group')
+  assert.equal(wrapper.config[1].group, true)
+  assert.deepEqual(wrapper.config[1].isolate, { fs: true })
+  assert.deepEqual(wrapper.config[1].config, [
+    { name: readsUrl },
+    files,
+  ])
+  assert.notEqual(wrapper.config[1].config[1], files)
+  assert.deepEqual(definition.plugins.slice(2, -2), [shell, delegation])
+  assert.notEqual(definition.plugins[2], shell)
+  assert.notEqual(definition.plugins[2].disabled, shell.disabled)
+  assert.deepEqual(definition.plugins.at(-2), { name: guidanceUrl })
+  assert.deepEqual(definition.plugins.at(-1), { name: presentationUrl })
+})
+
+test('focus_ptc leaves fs rows unwrapped when absent, disabled, isolated or read-disabled', async () => {
+  const registry = { id: 'registry', name: registryName }
+  const files = {
+    id: 'files',
+    name: filesName,
+    config: { read: true, readImage: true, edit: true, applyPatch: true },
+  }
+  const shell = {
+    id: 'shell',
+    name: '@deepseek-ai/dsh-tool-pwsh',
+    disabled: { __jsExpr: "process.platform !== 'win32'" },
+  }
+  const variants = [
+    ['absent', [registry, shell]],
+    ['disabled', [registry, { ...files, disabled: true }, shell]],
+    ['isolated', [registry, { ...files, isolate: { fs: true } }, shell]],
+    ['read-disabled', [registry, { ...files, config: { ...files.config, read: false } }, shell]],
+  ]
+
+  for (const [label, official] of variants) {
+    const before = structuredClone(official)
+    const subject = fixture([preset(official)])
+    await registerPreset(subject.ctx)
+
+    assert.deepEqual(official, before, label)
+    assert.equal(subject.warnings.length, 0, label)
+    const [definition] = subject.definitions
+    assert.deepEqual(definition.plugins, [
+      ...official,
+      { name: sdkUrl },
+      { name: guidanceUrl },
+      { name: presentationUrl },
+    ], label)
+    assert.equal(definition.plugins.some(plugin => plugin.isolate?.infocusUpstream), false, label)
+  }
+})
+
+test('only known optional rows are disabled and the official registry stays intact', async () => {
+  const registry = { id: 'registry', name: registryName, config: { maxParallelSubCalls: 4 } }
+  const schedule = { id: 'tool-schedule', name: '@deepseek-ai/dsh-tool-schedule' }
+  const manager = { id: 'tool-plugin-manager', name: '@deepseek-ai/dsh-plugin-manager/tools' }
+  const others = [{ ...schedule, name: 'third-party' }, { ...manager, id: 'custom' }, { name: '@deepseek-ai/dsh-tool-subagent' }]
+  const official = [registry, schedule, manager, ...others]
+  const before = structuredClone(official)
+  const subject = fixture([preset(official)])
+  await registerPreset(subject.ctx)
+  await registerPreset(subject.ctx, fullTools)
+  assert.deepEqual(subject.definitions[0].plugins, [
+    registry, { ...schedule, disabled: true }, { ...manager, disabled: true }, ...others,
+    { name: sdkUrl },
+    { name: guidanceUrl },
+    { name: presentationUrl },
+  ])
+  assert.deepEqual(subject.definitions[1].plugins, [
+    registry, schedule, manager, ...others,
+    { name: guidanceUrl }, { name: presentationUrl },
+  ])
+  assert.deepEqual(official, before)
+})
+
+test('focus_ptc always publishes one fixed run_code prompt', async () => {
+  const subject = fixture([preset([{ name: registryName }])])
+  await registerPreset(subject.ctx)
+  const sections = []
+  teach({ systemPrompt: { getSectionOrder: () => 500, section: section => sections.push(section) } })
+  assert.deepEqual(subject.definitions[0].plugins.slice(-2), [
+    { name: guidanceUrl },
+    { name: presentationUrl },
+  ])
+  assert.equal(sections.length, 1)
+  const [section] = sections
+  assert.equal(section.text({ toolStep: { declarations: [] } }), '')
+  assert.equal(section.text({ toolStep: { declarations: [{ name: 'run_code' }] } }), guidance)
+  assert.match(guidance, /one run_code when safe.*independent inputs in parallel/)
+  assert.match(guidance, /byte caps.*actual last line number \+ 1 until totalLines/)
+  assert.match(guidance, /stop on gaps, stalled reads or truncated lines/)
+  assert.match(guidance, /Check all requirements together.*Reuse unchanged inputs and passing checks/)
+  assert.match(guidance, /Stop on ambiguity or partial effects.*deliver immediately/)
+})
+
+test('invalid settings cannot silently alter a preset', async () => {
+  const subject = fixture([preset([{ name: registryName }])])
+  for (const options of [null, [], 'invalid', { compactTools: true, typo: true }, { compactTools: 'false' }, { compactTools: null }]) {
+    await assert.rejects(registerPreset(subject.ctx, options), TypeError)
+  }
+  assert.deepEqual(subject.definitions, [])
+})
+
+test('unknown configuration keys are named in the error', async () => {
+  const subject = fixture([preset([{ name: registryName }])])
+  await assert.rejects(registerPreset(subject.ctx, { unsupported: false }), /Unknown InFocus option: unsupported/)
+})
+
+test('guidance is stable, short and only rendered for steps exposing run_code', () => {
+  const sections = []
+  teach({ systemPrompt: { getSectionOrder: () => 500, section: section => sections.push(section) } })
+  assert.equal(sections.length, 1)
+  const [section] = sections
+  assert.equal(section.name, 'infocus:guidance')
+  assert.equal(section.interpolate, false)
+  assert.equal(section.order, 499)
+  assert.ok(Buffer.byteLength(guidance) <= 768)
+  assert.equal(section.text({}), '')
+  assert.equal(section.text({ toolStep: { declarations: [{ name: 'write' }] } }), '')
+  for (const step of [1, 2]) {
+    assert.equal(section.text({ step, toolStep: { declarations: [{ name: 'run_code' }] } }), guidance)
+  }
+})
+
+test('focus_ptc publishes nothing when the PTC preset or registry is disabled, missing or malformed', async () => {
+  const registry = { id: 'registry', name: registryName }
+  const files = { id: 'files', name: filesName }
+  const cases = [
+    ['disabled preset', [preset([registry], true)]],
+    ['missing preset', [{
+      options: { name: '@deepseek-ai/dsh-agent-preset', config: { id: 'standard', plugins: [registry] } },
+      disabled: false,
+    }]],
+    ['missing plugins', [{
+      options: { name: presetName, config: { id: 'ptc' } },
+      disabled: false,
+    }]],
+    ['disabled registry', [preset([{ ...registry, disabled: true }])]],
+    ['missing registry', [preset([files])]],
+  ]
+
+  for (const [label, entries] of cases) {
+    const before = structuredClone(entries)
+    const subject = fixture(entries)
+    await registerPreset(subject.ctx)
+
+    assert.deepEqual(entries, before, label)
+    assert.deepEqual(subject.definitions, [], label)
+    assert.equal(subject.warnings.length, 1, label)
+    assert.match(subject.warnings[0], /official PTC/, label)
+  }
+})

@@ -1,0 +1,23 @@
+{
+  "name": "dsh-infocus",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "A focused PTC preset for DeepSeek Harness with concise guidance, shared reads and compact tool output",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": ["src/*.js", "cordis.patch.yml", "README.md", "LICENSE"],
+  "engines": { "node": ">=22.19.0" },
+  "keywords": ["dsh-plugin", "deepseek-harness"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:host": "node integration/host.js",
+    "test:scope": "node integration/preset.js",
+    "test:desktop": "pwsh -NoProfile -File integration/desktop.ps1"
+  }
+}
