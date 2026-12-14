@@ -29,3 +29,29 @@ test('installation instructions and relative links work in the distributed packa
     await read(link)
   }
 })
+
+test('README tables have matching columns and collapsible sections are balanced', async () => {
+  const guide = await read('README.md')
+  let columns
+  let tables = 0
+  let depth = 0
+  for (const [index, line] of guide.split(/\r?\n/).entries()) {
+    if (line === '<details>') depth++
+    if (line === '</details>') {
+      assert.ok(depth > 0, `Unmatched details closing tag at line ${index + 1}`)
+      depth--
+    }
+    if (!line.startsWith('|')) {
+      columns = undefined
+      continue
+    }
+    const count = line.split('|').length - 2
+    if (columns === undefined) {
+      columns = count
+      tables++
+    }
+    assert.equal(count, columns, `Table column mismatch at line ${index + 1}`)
+  }
+  assert.ok(tables > 0)
+  assert.equal(depth, 0, 'Unclosed details section')
+})
