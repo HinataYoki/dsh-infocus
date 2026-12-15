@@ -21,9 +21,9 @@ A DeepSeek Harness PTC preset for shared file reads, compact tool output and ver
 
 **相比原生 Standard**，DeepSeek 使用两种预设都通过 5 题，InFocus 少用 18.2% Token。GLM 使用 InFocus 多通过 2 题，总 Token 增加 17.0%，共同通过的 4 题少用 18.5% Token。
 
-**四款插件中**，InFocus 在两款模型上的公开题总 Token 均最低。DeepSeek 上 Flash 多通过 1 题，GLM 上 InFocus、Flash 和 Live Compact 并列通过 6 题。
+**上表四款插件中**，InFocus 在两款模型上的公开题总 Token 均最低。DeepSeek 上 Flash 多通过 1 题，GLM 上 InFocus、Flash 和 Live Compact 并列通过 6 题。
 
-[npm](https://www.npmjs.com/package/dsh-infocus/v/0.1.1) · [安装方法](#安装) · [离线安装包](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz) · [专项题与长会话](#专项题与长会话) · [工具用法](#四个辅助工具) · [逐题 CSV](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.csv)
+[npm](https://www.npmjs.com/package/dsh-infocus/v/0.1.1) · [安装方法](#安装) · [离线安装包](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz) · [Deep PTC 对照](#与-deep-ptc-的独立对照) · [专项题与长会话](#专项题与长会话) · [工具用法](#四个辅助工具) · [主表逐题 CSV](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.csv)
 
 <details>
 <summary>8 道公开题的逐题成绩、输入和推理用量</summary>
@@ -103,6 +103,41 @@ DeepSeek 上，原生 Standard 通过了 InFocus 未通过的 `simple-linked-lis
 
 </details>
 
+### 与 Deep PTC 的独立对照
+
+InFocus 0.1.1 和 [Deep PTC 2.9.6](https://github.com/lishize20040802-rgb/dsh-deep-ptc-mode/tree/v2.9.6) 在同一轮重跑了上面的 8 道公开题。**在每款模型上，双方通过的 5 道题完全相同。** InFocus 使用默认设置，Deep PTC 关闭了提问卡、桌面弹窗和提示音。这轮只比较无人交互的单次任务。
+
+| 模型 | 双方通过 | InFocus Token | Deep PTC Token | InFocus 少用 | 请求（InFocus / Deep PTC） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DeepSeek V4.1 Flash | 5/8 | 521,138 | 1,824,920 | **71.4%** | 42 / 56 |
+| GLM-5.3-Flash | 5/8 | 1,005,548 | 2,692,372 | **62.7%** | 77 / 76 |
+
+只统计双方都通过的 5 题，InFocus 在 DeepSeek 上少用 **69.8%** Token，在 GLM 上少用 **54.4%**。本轮 GLM 搭配 InFocus 比主表少通过了 `organization-json-generator`，Deep PTC 本轮也未通过该题。
+
+<details>
+<summary>查看首轮输入、长推理影响与复测配置</summary>
+
+| 模型 | 插件 | 平均首轮输入 | 未缓存输入 | 缓存读取 | 输出 | 其中推理 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| DeepSeek | InFocus | 9,580 | 180,151 | 320,640 | 20,347 | 9,991 |
+| DeepSeek | Deep PTC | 26,772 | 228,770 | 1,546,752 | 49,398 | 26,845 |
+| GLM | InFocus | 9,141 | 118,869 | 854,016 | 32,663 | 10,860 |
+| GLM | Deep PTC | 25,936 | 458,214 | 2,162,880 | 71,278 | 41,086 |
+
+首轮输入包含系统提示、工具声明和题面，按题取平均并四舍五入。其余列为 8 题合计。DeepSeek 的总用量相差 1,303,782 Token，其中 1,226,112 来自缓存读取。总 Token 的降幅不能直接换算成费用降幅。
+
+GLM 搭配 Deep PTC 在 `dot-dsl` 的单次请求中用了 24,404 个推理 Token，全题共用 739,994 Token。表中保留该题。双方同时剔除它后，余下 7 题 InFocus 仍少用 55.8% Token。
+
+2026-12-15，Windows 11，DeepSeek Harness Desktop `0.3.0-rc.2`。两款模型均用 `high`，每组运行一次，每题使用独立临时配置。InFocus 使用 `focus_ptc`。Deep PTC 使用 `deep-ptc`，设置 `questionCards=false`、`notifyPopup=off` 和 `sounds=false`。关闭提问卡也会停用[任务卡和深度睡眠](https://github.com/lishize20040802-rgb/dsh-deep-ptc-mode/blob/v2.9.6/lib/core/features.mjs)。本次没有评测人工确认和多代理协作。
+
+双方题面和初始文件的 SHA-256 均一致。32 份提交在新目录重新判分，逐题结果一致。251 次模型请求的用量均与宿主记录核对。默认配置的预跑和中止会话未计入本轮。
+
+逐题 CSV 中的 `requests` 是模型请求次数。`calls` 和 `tools` 只统计宿主记录的 PTC 子工具调用，直接在 `run_code` 中执行的代码不计入这两列。
+
+</details>
+
+[32 条逐题结果](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-deep-ptc.csv) · [251 次请求明细](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-deep-ptc-requests.csv)
+
 ### 专项题与长会话
 
 OPS 对照文件与代码处理，Flash 对照办公任务。变化列为 InFocus 相对该行对照的总 Token 增减。
@@ -171,7 +206,7 @@ Windows 上的 `check.sh` 未按预期执行。扩展会话第 1 轮按报错文
 
 原生 Standard（`standard`）和 PTC（`ptc`）使用独立临时配置，未安装任何参评插件。四款插件分别单独安装。InFocus 使用 `focus_ptc`，OPS 使用 `ops-ptc`，Flash 使用 `flash-lean-ptc-v3`，Live Compact 搭配官方 `ptc`。均采用各自默认设置。两种原生预设和四款插件都测了相同的 8 道公开题。专项题只比较 InFocus 与题库所属插件。
 
-本次横评覆盖 192 个会话、400 个评分轮次、1,824 次模型请求。每个模型的 InFocus 独立任务为 8 道公开题、10 道 OPS 题和 12 道 Flash 题。两组长会话包含相同的 23 道日志题，分别计分，不并入 30 题。
+主表、专项题与长会话共覆盖 192 个会话、400 个评分轮次、1,824 次模型请求。Deep PTC 对照单独统计。每个模型的 InFocus 独立任务为 8 道公开题、10 道 OPS 题和 12 道 Flash 题。两组长会话包含相同的 23 道日志题，分别计分，不并入 30 题。
 
 InFocus 使用本次发布前已完成的 `high` 记录，三款对照插件与两种原生预设随后分批补测。相同任务已核对题面和初始文件摘要。上下文均为 1,000,000 Token，DeepSeek 和 GLM 的单请求输出上限分别为 384,000 和 131,072。未设置会话请求次数或时长上限。模型按渠道标识，未独立验证上游权重。每次请求核对返回的模型标识和用量，再与宿主汇总比对。渠道自行管理缓存，未强制冷启动。
 
@@ -194,7 +229,7 @@ InFocus 发布包更新了说明、npm 元数据和文档清单。全部 15 个�
 
 </details>
 
-[下载完整 CSV](https://raw.githubusercontent.com/HinataYoki/dsh-infocus/main/docs/benchmark-high.csv) · [在线查看 400 条结果](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.csv)
+[下载主表及专项评测 CSV](https://raw.githubusercontent.com/HinataYoki/dsh-infocus/main/docs/benchmark-high.csv) · [在线查看 400 条结果](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.csv)
 
 ## 适用场景
 
