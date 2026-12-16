@@ -2,7 +2,7 @@
 
 **InFocus** 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的编程助手插件。它提供独立预设 **InFocus (PTC)**（`focus_ptc`），让模型在一次 `run_code` 里完成一组相关操作，把文件定位、变更核验、测试结果和异常证据带回对话。
 
-[npm 0.1.5](https://www.npmjs.com/package/dsh-infocus/v/0.1.5) · [安装](#安装) · [优化流程](#优化流程) · [四个辅助工具](#四个辅助工具) · [实测效果](#实测效果) · [配置](#使用与配置) · [卸载](#卸载)
+[下载 0.1.5](https://github.com/HinataYoki/dsh-infocus/releases/tag/v0.1.5) · [安装](#安装) · [优化流程](#优化流程) · [四个辅助工具](#四个辅助工具) · [实测效果](#实测效果) · [配置](#使用与配置) · [卸载](#卸载)
 
 > **0.1.5 更新**　默认加强搜索定位、长日志核对、改动回读和失败回执。四个辅助工具开箱可用，原有开场和工具说明保持不变。新工具说明、合批指导与跨预设回执均可单独试用，默认关闭。[查看版本对照](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-release.md)
 
@@ -10,7 +10,12 @@
 
 在 DeepSeek Harness Desktop 中启用官方 **PTC**，使用 Node.js **22.19.0** 或更高版本。以下步骤在 Windows 11、Desktop `0.3.0-rc.2` 上验证。
 
-1. 在[插件管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-plugin-manager/README.md)中选择「添加插件」，输入 `dsh-infocus@0.1.5`。
+1. 在[插件管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-plugin-manager/README.md)中选择「添加插件」，粘贴以下完整地址。
+
+   ```text
+   https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/dsh-infocus-0.1.5.tgz
+   ```
+
 2. 启用插件，在会话的预设列表中选择 **InFocus (PTC)**。默认模型、思考等级和请求上限沿用宿主设置。
 3. 直接描述任务和验收条件，无需手写工具调用。例如，可以先让模型预览改动。
 
@@ -23,22 +28,28 @@
 
 ```powershell
 $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $cli plugin --profile desktop add dsh-infocus@0.1.5 --registry=https://registry.npmjs.org
+& $cli plugin --profile desktop add https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/dsh-infocus-0.1.5.tgz
 ```
-
-如果访问 npm 官方源较慢，可将上方命令中的 `--registry=https://registry.npmjs.org` 换成 `--registry=https://registry.npmmirror.com`，无需更改 npm 全局设置。
 
 </details>
 
 <details>
-<summary>从 GitHub Release 安装</summary>
+<summary>检查 npm 是否已有此版本</summary>
 
-如果无法访问 npm，可以在「添加插件」中粘贴下方命令末尾的完整下载地址，或在 PowerShell 中运行该命令。
+当前请优先使用 GitHub Release。若希望从 npm 安装，可先运行以下命令查询版本。只有输出 `0.1.5` 后再使用对应包名。查询不到该版本时，使用上面的下载地址。
+
+```powershell
+npm view dsh-infocus@0.1.5 version --registry=https://registry.npmjs.org
+```
+
+确认版本可用后，在插件管理器中输入 `dsh-infocus@0.1.5`，或运行以下命令。
 
 ```powershell
 $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $cli plugin --profile desktop add https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/dsh-infocus-0.1.5.tgz
+& $cli plugin --profile desktop add dsh-infocus@0.1.5 --registry=https://registry.npmjs.org
 ```
+
+如果访问 npm 官方源较慢，可改用 `--registry=https://registry.npmmirror.com`。镜像可能延迟同步。
 
 </details>
 
@@ -146,6 +157,15 @@ inspect(await tools.replace_many({
 ## 实测效果
 
 **先验收任务，双方都通过后再比较 Token 用在了哪里。** [0.1.1 与 0.1.5 默认配置的八题验收](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-release.md)和下方发布前实验均使用 `focus_ptc` 和 OpenCode Go 的 `deepseek-v4.1-flash`、`high`。每个输入每版各跑一次，按批次比较。
+
+| 默认配置 | 验收 | 同段修改和检查 | 模型请求 | 后续未缓存输入 | 输出 | 后续缓存命中率 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.1.1 | 8/8 | 3/4 | 40 | 28,151 | 12,928 | 92.94% |
+| 0.1.5 | 8/8 | 4/4 | 34 | 20,963 | 11,108 | 92.74% |
+
+**两版都通过了四道只读题和四道修改题。** 新版在四道修改题中都把正确修改和指定检查合在同一段程序里，验证成功后追加的程序从 3 段降到 0 段。两版的内层工具调用均为 59 次。合批减少了模型往返，模型仍很少选择高级工具。
+
+后续指标排除每个会话的首个请求。两版系统提示和工具定义相同。输出下降主要来自长日志题，去掉这题后，其余七题的输出从 7,204 增至 8,018 Token。单次对照无法证明普遍提效或通过率提升。
 
 <details>
 <summary>发布前实验与合批指导的取舍</summary>

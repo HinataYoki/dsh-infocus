@@ -28,7 +28,8 @@ test('installation instructions and relative links work in the distributed packa
   const guide = await read('README.md')
   const repo = manifest.repository.url.replace(/^git\+/, '').replace(/\.git$/, '')
   const asset = `${repo}/releases/download/v${manifest.version}/${manifest.name}-${manifest.version}.tgz`
-  assert.ok(guide.includes(`https://www.npmjs.com/package/${manifest.name}/v/${manifest.version}`))
+  assert.ok(guide.includes(`${repo}/releases/tag/v${manifest.version}`))
+  assert.ok(guide.includes(`npm view ${manifest.name}@${manifest.version} version --registry=https://registry.npmjs.org`))
   assert.ok(guide.includes(`plugin --profile desktop add ${manifest.name}@${manifest.version} --registry=https://registry.npmjs.org`))
   assert.ok(guide.includes(`plugin --profile desktop add ${asset}`))
   assert.ok(guide.includes('plugin --profile desktop add $file --offline'))

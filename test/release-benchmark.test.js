@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFile } from 'node:fs/promises'
 import { toolCase } from '../integration/benchmark_batches.mjs'
 import { csv, fmt, hash, key, read, sum, table, verifyRequests } from './benchmark-tables.js'
 
@@ -11,6 +12,7 @@ const sessions = await csv('release')
 const requests = await csv('release-requests')
 const openings = await csv('release-openings')
 const report = await read('release.md')
+const guide = await readFile(new URL('../README.md', import.meta.url), 'utf8')
 const arms = ['A', 'B']
 const packages = {
   A: '9fa080ce6eed44ff9d086e45447e161bdf94198d5f6b1c357be1dc64ff387ce4',
@@ -72,6 +74,10 @@ test('release tables include all failures and only compare jointly passing pairs
     const runs = both.map(p => p[i])
     const version = i ? '0.1.5' : '0.1.1'
     const values = (...keys) => keys.map(k => fmt(sum(runs, k)))
+    const edits = runs.filter(s => s.verified !== '')
+    const summary = table([version, `${sum(all, 'passed')}/${all.length}`, `${sum(edits, 'sameStep')}/${edits.length}`,
+      ...values('requests', 'postUncached', 'output'), rate(runs)])
+    assert.ok(guide.includes(summary), summary)
     check([version, `${sum(all, 'passed')}/${all.length}`, runs.length,
       ...values('requests', 'programs', 'dispatches', 'postUncached', 'output'), rate(runs)])
     check([version, ...values('firstInput', 'firstCached', 'firstUncached', 'postInput', 'postCached', 'growth', 'tail')])
