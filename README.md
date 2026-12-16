@@ -2,9 +2,9 @@
 
 **InFocus** 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的编程助手插件。它提供独立预设 **InFocus (PTC)**（`focus_ptc`），让模型在一次 `run_code` 里完成一组相关操作，把文件定位、变更核验、测试结果和异常证据带回对话。
 
-[下载 0.1.5](https://github.com/HinataYoki/dsh-infocus/releases/tag/v0.1.5) · [安装](#安装) · [优化流程](#优化流程) · [四个辅助工具](#四个辅助工具) · [实测效果](#实测效果) · [配置](#使用与配置) · [卸载](#卸载)
+[下载 0.1.1](https://github.com/HinataYoki/dsh-infocus/releases/tag/v0.1.1) · [安装](#安装) · [优化流程](#优化流程) · [四个辅助工具](#四个辅助工具) · [实测效果](#实测效果) · [配置](#使用与配置) · [卸载](#卸载)
 
-> **0.1.5 更新**　默认加强搜索定位、长日志核对、改动回读和失败回执。四个辅助工具开箱可用，原有开场和工具说明保持不变。新工具说明、合批指导与跨预设回执均可单独试用，默认关闭。[查看版本对照](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-release.md)
+> **当前稳定版为 0.1.1。** 0.1.5 正在进行公开题库评测，尚未正式提供下载。下方安装命令针对 0.1.1。源码、工具回执说明、配置表和开发期实测对应 0.1.5 候选版。[稳定版使用说明](https://github.com/HinataYoki/dsh-infocus/blob/v0.1.1/README.md)
 
 ## 安装
 
@@ -13,7 +13,7 @@
 1. 在[插件管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-plugin-manager/README.md)中选择「添加插件」，粘贴以下完整地址。
 
    ```text
-   https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/dsh-infocus-0.1.5.tgz
+   https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz
    ```
 
 2. 启用插件，在会话的预设列表中选择 **InFocus (PTC)**。默认模型、思考等级和请求上限沿用宿主设置。
@@ -28,25 +28,25 @@
 
 ```powershell
 $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $cli plugin --profile desktop add https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/dsh-infocus-0.1.5.tgz
+& $cli plugin --profile desktop add https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz
 ```
 
 </details>
 
 <details>
-<summary>检查 npm 是否已有此版本</summary>
+<summary>通过 npm 安装稳定版</summary>
 
-当前请优先使用 GitHub Release。若希望从 npm 安装，可先运行以下命令查询版本。只有输出 `0.1.5` 后再使用对应包名。查询不到该版本时，使用上面的下载地址。
+可用以下命令核对稳定版的版本号。
 
 ```powershell
-npm view dsh-infocus@0.1.5 version --registry=https://registry.npmjs.org
+npm view dsh-infocus@0.1.1 version --registry=https://registry.npmjs.org
 ```
 
-确认版本可用后，在插件管理器中输入 `dsh-infocus@0.1.5`，或运行以下命令。
+确认版本可用后，在插件管理器中输入 `dsh-infocus@0.1.1`，或运行以下命令。
 
 ```powershell
 $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $cli plugin --profile desktop add dsh-infocus@0.1.5 --registry=https://registry.npmjs.org
+& $cli plugin --profile desktop add dsh-infocus@0.1.1 --registry=https://registry.npmjs.org
 ```
 
 如果访问 npm 官方源较慢，可改用 `--registry=https://registry.npmmirror.com`。镜像可能延迟同步。
@@ -56,10 +56,10 @@ $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\
 <details>
 <summary>离线安装与 SHA-256 校验</summary>
 
-在同一目录下载 [dsh-infocus-0.1.5.tgz](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/dsh-infocus-0.1.5.tgz) 和 [SHA256SUMS.txt](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/SHA256SUMS.txt)。在下载目录打开 PowerShell 7，按文件名和 SHA-256 校验后安装。
+在同一目录下载 [dsh-infocus-0.1.1.tgz](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz) 和 [SHA256SUMS.txt](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/SHA256SUMS.txt)。在下载目录打开 PowerShell 7，按文件名和 SHA-256 校验后安装。
 
 ```powershell
-$file = (Resolve-Path -LiteralPath .\dsh-infocus-0.1.5.tgz -ErrorAction Stop).Path
+$file = (Resolve-Path -LiteralPath .\dsh-infocus-0.1.1.tgz -ErrorAction Stop).Path
 $pattern = '^([0-9a-fA-F]{64})  ' + [regex]::Escape([IO.Path]::GetFileName($file)) + '$'
 $entry = @(Select-String -LiteralPath .\SHA256SUMS.txt -Pattern $pattern -CaseSensitive -ErrorAction Stop)
 if ($entry.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $entry[0].Matches[0].Groups[1].Value) {
@@ -77,7 +77,7 @@ if ($entry.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $file).H
 <details>
 <summary>安装未发布的开发版</summary>
 
-在仓库根目录打开 PowerShell 7，先运行测试，再将本地包放入独立目录。完全退出 Desktop 后执行安装。发布包的 SHA-256 仅用于核对上面的 GitHub Release。
+如需试用 0.1.5 候选版，在仓库根目录打开 PowerShell 7，先运行测试，再将本地包放入独立目录。完全退出 Desktop 后执行安装。发布包的 SHA-256 仅用于核对上面的 GitHub Release。
 
 ```powershell
 npm test
@@ -156,9 +156,9 @@ inspect(await tools.replace_many({
 
 ## 实测效果
 
-**先验收任务，双方都通过后再比较 Token 用在了哪里。** [0.1.1 与 0.1.5 默认配置的八题验收](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-release.md)和下方发布前实验均使用 `focus_ptc` 和 OpenCode Go 的 `deepseek-v4.1-flash`、`high`。每个输入每版各跑一次，按批次比较。
+**先验收任务，双方都通过后再比较 Token 用在了哪里。** [0.1.1 与 0.1.5 候选版的内部八题验收](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-release.md)和下方发布前实验均使用 `focus_ptc` 和 OpenCode Go 的 `deepseek-v4.1-flash`、`high`。每个输入每版各跑一次，按批次比较。
 
-| 默认配置 | 验收 | 同段修改和检查 | 模型请求 | 后续未缓存输入 | 输出 | 后续缓存命中率 |
+| 内部题默认配置 | 验收 | 同段修改和检查 | 模型请求 | 后续未缓存输入 | 输出 | 后续缓存命中率 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0.1.1 | 8/8 | 3/4 | 40 | 28,151 | 12,928 | 92.94% |
 | 0.1.5 | 8/8 | 4/4 | 34 | 20,963 | 11,108 | 92.74% |
@@ -280,6 +280,8 @@ inspect(await tools.replace_many({
 </details>
 
 ## 使用与配置
+
+以下配置以 0.1.5 候选版为准。0.1.1 不支持 `sharedOutput`、`sdkHints` 和 `batchGuidance`，也不提供逐请求统计。
 
 默认配置仅增强 **InFocus (PTC)**。切回官方 Standard 或 PTC 即可恢复原有行为。选项只接受布尔值。
 

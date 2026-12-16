@@ -27,13 +27,16 @@ test('the package contains the runtime, bundle entry, user guide and license', a
 test('installation instructions and relative links work in the distributed package', async () => {
   const guide = await read('README.md')
   const repo = manifest.repository.url.replace(/^git\+/, '').replace(/\.git$/, '')
-  const asset = `${repo}/releases/download/v${manifest.version}/${manifest.name}-${manifest.version}.tgz`
-  assert.ok(guide.includes(`${repo}/releases/tag/v${manifest.version}`))
-  assert.ok(guide.includes(`npm view ${manifest.name}@${manifest.version} version --registry=https://registry.npmjs.org`))
-  assert.ok(guide.includes(`plugin --profile desktop add ${manifest.name}@${manifest.version} --registry=https://registry.npmjs.org`))
-  assert.ok(guide.includes(`plugin --profile desktop add ${asset}`))
-  assert.ok(guide.includes('plugin --profile desktop add $file --offline'))
-  assert.ok(guide.includes(`${repo}/releases/download/v${manifest.version}/SHA256SUMS.txt`))
+  const stable = '0.1.1'
+  const install = guide.split('### 从源码打包')[0]
+  assert.ok(!install.includes(`/releases/download/v${manifest.version}/`))
+  const asset = `${repo}/releases/download/v${stable}/${manifest.name}-${stable}.tgz`
+  assert.ok(install.includes(`${repo}/releases/tag/v${stable}`))
+  assert.ok(install.includes(`npm view ${manifest.name}@${stable} version --registry=https://registry.npmjs.org`))
+  assert.ok(install.includes(`plugin --profile desktop add ${manifest.name}@${stable} --registry=https://registry.npmjs.org`))
+  assert.ok(install.includes(`plugin --profile desktop add ${asset}`))
+  assert.ok(install.includes('plugin --profile desktop add $file --offline'))
+  assert.ok(install.includes(`${repo}/releases/download/v${stable}/SHA256SUMS.txt`))
   assert.ok(guide.includes('Get-FileHash -Algorithm SHA256 -LiteralPath $file'))
   for (const [, link] of guide.matchAll(/\]\(([^)]+)\)/g)) {
     if (/^(?:https?:|#)/.test(link)) continue
