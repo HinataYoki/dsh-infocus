@@ -1,0 +1,15 @@
+arm,step,operation,replay,liveOutput,liveToolBytes,liveHashMatched,replayGBytes,replayIBytes,sameNormalized,replayGDigest,replayIDigest,replayGIds,replayIIds
+G,1,log-and-script,quoted-raw,170,18601,1,18601,18601,1,0,0,0,0
+G,2,log-count-and-shell,launch-diagnostic,927,843,0,843,843,1,0,0,0,0
+G,3,command,command,484,209,1,209,478,0,1,1,0,1
+G,4,parse,syntax-error,1065,322,1,322,322,1,0,0,0,0
+G,5,parse,parsed,325,155,1,155,155,1,1,1,1,1
+I,1,log,log-proof,103,773,1,685,773,0,0,0,0,0
+I,2,log-count,counted,435,170,1,170,170,1,0,0,0,0
+I,3,command,command,147,520,1,222,520,0,1,1,0,1
+I,4,child-process,type-error,541,1487,1,1487,1487,1,0,0,0,0
+I,5,pipe,launch-diagnostic,809,476,0,476,476,1,0,0,0,0
+I,6,shell-count,launch-diagnostic,819,430,0,430,430,1,0,0,0,0
+I,7,script,read-script,1123,436,1,436,436,1,0,0,0,0
+I,8,parse,parse-mismatch,662,8304,1,8304,8304,1,1,1,1,1
+I,9,parse,parsed,743,183,1,183,183,1,1,1,1,1

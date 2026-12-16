@@ -1,273 +1,34 @@
 # <img src="https://raw.githubusercontent.com/HinataYoki/dsh-infocus/main/assets/infocus.png" width="40" height="40" align="middle" alt=""> InFocus for DeepSeek Harness
 
-**InFocus（`dsh-infocus`）** 是 DeepSeek Harness 的 PTC 增强插件。模型能在一次 `run_code` 中批量读文件、搜索上下文、跨文件修改并核验结果，减少重复读取和冗长回显。
+**InFocus** 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的编程助手插件。它提供独立预设 **InFocus (PTC)**（`focus_ptc`），让模型在一次 `run_code` 里完成一组相关操作，把文件定位、变更核验、测试结果和异常证据带回对话。
 
-A DeepSeek Harness PTC preset for shared file reads, compact tool output and verified multi-file edits.
+[npm 0.1.5](https://www.npmjs.com/package/dsh-infocus/v/0.1.5) · [安装](#安装) · [优化流程](#优化流程) · [四个辅助工具](#四个辅助工具) · [实测效果](#实测效果) · [配置](#使用与配置) · [卸载](#卸载)
 
-## Benchmark
-
-**8 道公开题**，同一套题分别用 DeepSeek V4.1 Flash 和 GLM-5.3-Flash 测试。思考等级为 `high`，每组运行一次。总 Token 包含缓存输入和未通过题的消耗。
-
-| 预设或插件 | DeepSeek 通过 | Token | 请求 | GLM 通过 | Token | 请求 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **InFocus 0.1.1** | 5/8 | 517,988 | 42 | 6/8 | 1,025,714 | 76 |
-| 原生 Standard | 5/8 | 633,303 | 43 | 4/8 | 877,029 | 60 |
-| 原生 PTC | 4/8 | 813,291 | 42 | 5/8 | 1,506,332 | 75 |
-| OPS 0.5.8 | 5/8 | 1,391,807 | 73 | 4/8 | 1,355,765 | 91 |
-| Flash 0.4.2 | 6/8 | 566,172 | 41 | 6/8 | 1,146,110 | 76 |
-| Live Compact 1.1.20 | 4/8 | 621,327 | 32 | 6/8 | 1,293,103 | 66 |
-
-**相比原生 PTC，InFocus 在两个模型上各多通过 1 题。DeepSeek 的总 Token 减少 36.3%，GLM 减少 31.9%。** 只看双方都通过的题，用量分别减少 45.1% 和 26.9%。
-
-**相比原生 Standard**，DeepSeek 使用两种预设都通过 5 题，InFocus 少用 18.2% Token。GLM 使用 InFocus 多通过 2 题，总 Token 增加 17.0%，共同通过的 4 题少用 18.5% Token。
-
-**上表四款插件中**，InFocus 在两款模型上的公开题总 Token 均最低。DeepSeek 上 Flash 多通过 1 题，GLM 上 InFocus、Flash 和 Live Compact 并列通过 6 题。
-
-[npm](https://www.npmjs.com/package/dsh-infocus/v/0.1.1) · [安装方法](#安装) · [离线安装包](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz) · [Deep PTC 对照](#与-deep-ptc-的独立对照) · [专项题与长会话](#专项题与长会话) · [工具用法](#四个辅助工具) · [主表逐题 CSV](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.csv)
-
-<details>
-<summary>8 道公开题的逐题成绩、输入和推理用量</summary>
-
-相比原生 PTC，InFocus 在 DeepSeek 上多通过了 `variable-length-quantity`，在 GLM 上多通过了 `simple-linked-list`。原生 PTC 通过的题，InFocus 也全部通过。
-
-DeepSeek 上，原生 Standard 通过了 InFocus 未通过的 `simple-linked-list`，InFocus 则通过了 Standard 未通过的 `organization-json-generator`。Flash 额外通过了 `list-ops`。GLM 上，只看 InFocus、Flash 和 Live Compact 共同通过的 6 题，Flash 用量最低。
-
-✓ 表示通过，× 表示未通过。每格数字为该题总 Token。
-
-**DeepSeek V4.1 Flash**
-
-| 题目 | InFocus | Standard | PTC | OPS | Flash | Live Compact |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| analyze-access-logs | ✓ 41,620 | ✓ 76,504 | ✓ 74,202 | ✓ 117,068 | ✓ 93,941 | ✓ 73,511 |
-| dot-dsl | × 58,022 | × 71,033 | × 128,829 | × 164,129 | × 72,317 | × 88,138 |
-| list-ops | × 52,297 | × 58,811 | × 95,202 | × 240,874 | ✓ 75,341 | × 76,728 |
-| log-summary | ✓ 39,763 | ✓ 44,505 | ✓ 67,717 | ✓ 96,897 | ✓ 48,156 | ✓ 67,661 |
-| log-summary-date-ranges | ✓ 64,694 | ✓ 139,467 | ✓ 161,762 | ✓ 263,081 | ✓ 57,752 | ✓ 74,113 |
-| organization-json-generator | ✓ 83,682 | × 116,517 | ✓ 114,818 | ✓ 175,853 | ✓ 87,426 | ✓ 57,583 |
-| simple-linked-list | × 113,990 | ✓ 68,027 | × 99,079 | × 246,312 | × 65,291 | × 111,973 |
-| variable-length-quantity | ✓ 63,920 | ✓ 58,439 | × 71,682 | ✓ 87,593 | ✓ 65,948 | × 71,620 |
-
-**GLM-5.3-Flash**
-
-| 题目 | InFocus | Standard | PTC | OPS | Flash | Live Compact |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| analyze-access-logs | ✓ 65,207 | ✓ 129,477 | ✓ 125,283 | ✓ 121,058 | ✓ 89,224 | ✓ 103,132 |
-| dot-dsl | × 271,071 | × 158,368 | × 212,145 | × 199,379 | × 369,622 | × 300,092 |
-| list-ops | × 107,771 | × 77,018 | × 269,785 | × 103,006 | × 192,650 | × 164,064 |
-| log-summary | ✓ 18,209 | ✓ 51,907 | ✓ 133,464 | ✓ 111,898 | ✓ 70,717 | ✓ 49,093 |
-| log-summary-date-ranges | ✓ 46,647 | ✓ 73,980 | ✓ 112,226 | × 310,041 | ✓ 81,119 | ✓ 115,278 |
-| organization-json-generator | ✓ 107,124 | × 80,354 | ✓ 141,426 | × 161,207 | ✓ 84,581 | ✓ 143,055 |
-| simple-linked-list | ✓ 166,026 | × 102,786 | × 366,584 | ✓ 235,661 | ✓ 126,027 | ✓ 217,667 |
-| variable-length-quantity | ✓ 243,659 | ✓ 203,139 | ✓ 145,419 | ✓ 113,515 | ✓ 132,170 | ✓ 200,722 |
-
-| 模型 | 预设或插件 | 输入 | 未缓存输入 | 输出 | 其中推理 | 工具文本字节 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| DeepSeek | InFocus 0.1.1 | 498,721 | 117,537 | 19,267 | 7,457 | 39,111 |
-| DeepSeek | 原生 Standard | 616,050 | 214,642 | 17,253 | 8,384 | 83,860 |
-| DeepSeek | 原生 PTC | 793,623 | 199,063 | 19,668 | 10,376 | 37,146 |
-| DeepSeek | OPS 0.5.8 | 1,340,221 | 402,877 | 51,586 | 31,200 | 145,003 |
-| DeepSeek | Flash 0.4.2 | 545,996 | 233,804 | 20,176 | 7,540 | 34,650 |
-| DeepSeek | Live Compact 1.1.20 | 599,133 | 238,429 | 22,194 | 14,328 | 34,168 |
-| GLM | InFocus 0.1.1 | 994,286 | 128,622 | 31,428 | 10,214 | 47,673 |
-| GLM | 原生 Standard | 853,783 | 170,967 | 23,246 | 11,389 | 96,442 |
-| GLM | 原生 PTC | 1,473,154 | 94,018 | 33,178 | 11,986 | 42,938 |
-| GLM | OPS 0.5.8 | 1,310,322 | 246,578 | 45,443 | 16,671 | 91,249 |
-| GLM | Flash 0.4.2 | 1,118,480 | 133,968 | 27,630 | 9,709 | 47,061 |
-| GLM | Live Compact 1.1.20 | 1,261,822 | 162,942 | 31,281 | 11,404 | 45,656 |
-
-</details>
-
-<details>
-<summary>只比较 InFocus 和各对照都通过的题目</summary>
-
-每行使用双方共同通过的题目。各行题目可能不同，变化以该行对照的总 Token 为基准。
-
-| 共同通过子集 | 题数 | InFocus Token | 对照 Token | 变化 | 请求（本插件 / 对照） |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| DeepSeek · 公开题 / Standard | 4 | 209,997 | 318,915 | −34.2% | 19 / 20 |
-| DeepSeek · 公开题 / PTC | 4 | 229,759 | 418,499 | −45.1% | 19 / 22 |
-| DeepSeek · 公开题 / OPS | 5 | 293,679 | 740,492 | −60.3% | 25 / 43 |
-| DeepSeek · 公开题 / Flash | 5 | 293,679 | 353,223 | −16.9% | 25 / 26 |
-| DeepSeek · 公开题 / Live Compact | 4 | 229,759 | 272,868 | −15.8% | 19 / 15 |
-| DeepSeek · OPS | 10 | 486,749 | 1,802,984 | −73.0% | 41 / 96 |
-| DeepSeek · Flash O01–O07 | 7 | 759,731 | 881,292 | −13.8% | 49 / 49 |
-| DeepSeek · Flash P01–P05 | 3 | 243,298 | 303,325 | −19.8% | 19 / 20 |
-| GLM · 公开题 / Standard | 4 | 373,722 | 458,503 | −18.5% | 30 / 29 |
-| GLM · 公开题 / PTC | 5 | 480,846 | 657,818 | −26.9% | 38 / 36 |
-| GLM · 公开题 / OPS | 4 | 493,101 | 582,132 | −15.3% | 39 / 44 |
-| GLM · 公开题 / Flash | 6 | 646,872 | 583,838 | +10.8% | 51 / 44 |
-| GLM · 公开题 / Live Compact | 6 | 646,872 | 828,947 | −22.0% | 51 / 44 |
-| GLM · OPS | 8 | 491,091 | 1,848,130 | −73.4% | 36 / 98 |
-| GLM · Flash O01–O07 | 6 | 610,910 | 736,742 | −17.1% | 45 / 49 |
-| GLM · Flash P01–P05 | 4 | 360,358 | 472,000 | −23.7% | 29 / 27 |
-
-</details>
-
-### 与 Deep PTC 的独立对照
-
-InFocus 0.1.1 和 [Deep PTC 2.9.6](https://github.com/lishize20040802-rgb/dsh-deep-ptc-mode/tree/v2.9.6) 在同一轮重跑了上面的 8 道公开题。**在每款模型上，双方通过的 5 道题完全相同。** InFocus 使用默认设置，Deep PTC 关闭了提问卡、桌面弹窗和提示音。这轮只比较无人交互的单次任务。
-
-| 模型 | 双方通过 | InFocus Token | Deep PTC Token | InFocus 少用 | 请求（InFocus / Deep PTC） |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| DeepSeek V4.1 Flash | 5/8 | 521,138 | 1,824,920 | **71.4%** | 42 / 56 |
-| GLM-5.3-Flash | 5/8 | 1,005,548 | 2,692,372 | **62.7%** | 77 / 76 |
-
-只统计双方都通过的 5 题，InFocus 在 DeepSeek 上少用 **69.8%** Token，在 GLM 上少用 **54.4%**。本轮 GLM 搭配 InFocus 比主表少通过了 `organization-json-generator`，Deep PTC 本轮也未通过该题。
-
-<details>
-<summary>查看首轮输入、长推理影响与复测配置</summary>
-
-| 模型 | 插件 | 平均首轮输入 | 未缓存输入 | 缓存读取 | 输出 | 其中推理 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| DeepSeek | InFocus | 9,580 | 180,151 | 320,640 | 20,347 | 9,991 |
-| DeepSeek | Deep PTC | 26,772 | 228,770 | 1,546,752 | 49,398 | 26,845 |
-| GLM | InFocus | 9,141 | 118,869 | 854,016 | 32,663 | 10,860 |
-| GLM | Deep PTC | 25,936 | 458,214 | 2,162,880 | 71,278 | 41,086 |
-
-首轮输入包含系统提示、工具声明和题面，按题取平均并四舍五入。其余列为 8 题合计。DeepSeek 的总用量相差 1,303,782 Token，其中 1,226,112 来自缓存读取。总 Token 的降幅不能直接换算成费用降幅。
-
-GLM 搭配 Deep PTC 在 `dot-dsl` 的单次请求中用了 24,404 个推理 Token，全题共用 739,994 Token。表中保留该题。双方同时剔除它后，余下 7 题 InFocus 仍少用 55.8% Token。
-
-2026-12-15，Windows 11，DeepSeek Harness Desktop `0.3.0-rc.2`。两款模型均用 `high`，每组运行一次，每题使用独立临时配置。InFocus 使用 `focus_ptc`。Deep PTC 使用 `deep-ptc`，设置 `questionCards=false`、`notifyPopup=off` 和 `sounds=false`。关闭提问卡也会停用[任务卡和深度睡眠](https://github.com/lishize20040802-rgb/dsh-deep-ptc-mode/blob/v2.9.6/lib/core/features.mjs)。本次没有评测人工确认和多代理协作。
-
-双方题面和初始文件的 SHA-256 均一致。32 份提交在新目录重新判分，逐题结果一致。251 次模型请求的用量均与宿主记录核对。默认配置的预跑和中止会话未计入本轮。
-
-逐题 CSV 中的 `requests` 是模型请求次数。`calls` 和 `tools` 只统计宿主记录的 PTC 子工具调用，直接在 `run_code` 中执行的代码不计入这两列。
-
-</details>
-
-[32 条逐题结果](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-deep-ptc.csv) · [251 次请求明细](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-deep-ptc-requests.csv)
-
-### 专项题与长会话
-
-OPS 对照文件与代码处理，Flash 对照办公任务。变化列为 InFocus 相对该行对照的总 Token 增减。
-
-| 模型与题库 | InFocus 通过 | 对照通过 | InFocus Token | 对照 Token | 变化 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| DeepSeek · OPS | 10/10 | 10/10 | 486,749 | 1,802,984 | −73.0% |
-| DeepSeek · Flash O01–O07 | 7/7 | 7/7 | 759,731 | 881,292 | −13.8% |
-| DeepSeek · Flash P01–P05 | 4/5 | 3/5 | 402,732 | 420,542 | −4.2% |
-| GLM · OPS | 8/10 | 10/10 | 536,161 | 1,977,473 | −72.9% |
-| GLM · Flash O01–O07 | 7/7 | 6/7 | 756,795 | 817,793 | −7.5% |
-| GLM · Flash P01–P05 | 4/5 | 4/5 | 418,188 | 557,117 | −24.9% |
-
-DeepSeek 上，InFocus 和 OPS 都通过了全部 10 题。GLM 上，InFocus 通过 8/10，OPS 通过 10/10。只看 GLM 双方都通过的 8 题，InFocus 用了 491,091 Token，OPS 用了 1,848,130 Token。
-
-Flash 的 12 道办公题中，InFocus 在两个模型上均通过 11 题，P04 均未通过。DeepSeek 的 P04 有 24 个状态字段错误。GLM 在 OPS 的 `ptc-catalog-recover` 和 `ptc-paged-lookup` 上分别因路径分隔符和多余的日志字段失分。
-
-**长会话**
-
-对照为 Live Compact + PTC。两组会话分别按轮评分。
-
-| 模型与题库 | InFocus 通过 | 对照通过 | InFocus Token | 对照 Token | 变化 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| DeepSeek · 独立 FILL | 23/23 | 0/23 | 2,038,020 | 1,041,454 | +95.7% |
-| DeepSeek · 扩展会话 | 24/31 | 5/31 | 1,353,083 | 2,404,682 | −43.7% |
-| GLM · 独立 FILL | 23/23 | 0/23 | 747,284 | 7,289,862 | −89.7% |
-| GLM · 扩展会话 | 27/31 | 24/31 | 1,271,974 | 2,558,104 | −50.3% |
-
-31 轮扩展会话中，InFocus 在 DeepSeek、GLM 上分别少用 43.7%、50.3% Token。独立 FILL 中，DeepSeek 使用 InFocus 多消耗 95.7% Token。
-
-**长会话分数受格式影响。** Live Compact 在两款模型上的独立 FILL 原分都是 0/23。仅调整标签和标点后，DeepSeek 有 23 轮通过，GLM 有 20 轮通过。不能由原分推断模型没有读到日志内容。
-
-<details>
-<summary>日志回答格式复核与 Windows 限制</summary>
-
-| 模型 | 插件 | 会话 | 原规则 | 格式复核 | 包含预期信息 |
-| --- | --- | --- | ---: | ---: | ---: |
-| DeepSeek | InFocus 0.1.1 | 独立 FILL | 23 | 23 | 23 |
-| DeepSeek | InFocus 0.1.1 | 扩展会话 | 21 | 21 | 23 |
-| GLM | InFocus 0.1.1 | 独立 FILL | 23 | 23 | 23 |
-| GLM | InFocus 0.1.1 | 扩展会话 | 23 | 23 | 23 |
-| DeepSeek | Live Compact 1.1.20 | 独立 FILL | 0 | 23 | 23 |
-| DeepSeek | Live Compact 1.1.20 | 扩展会话 | 2 | 23 | 23 |
-| GLM | Live Compact 1.1.20 | 独立 FILL | 0 | 20 | 23 |
-| GLM | Live Compact 1.1.20 | 扩展会话 | 20 | 20 | 23 |
-
-表中只复核每组会话共有的 23 轮日志问答。原规则列使用题库的回答评分器。格式复核只将“NOTICE 的原文行”改成“NOTICE 原文行”，并将 WARN 条数后紧接的英文逗号改为句号，再交给同一评分器。仅检查包含关系时，两款插件的每组回答都包含预期数字和 NOTICE 内容或 NONE。这项检查无法排除自相矛盾的回答，也不改变原分。
-
-Windows 上的 `check.sh` 未按预期执行。扩展会话第 1 轮按报错文本评分，第 7、13、19 轮核对正常结束和文件约束。没有复现 Linux 命令审计与盲评。
-
-</details>
-
-### InFocus 的 30 道常规任务
-
-| InFocus 0.1.1 | 常规任务通过 | 总 Token | 请求 | 推理 Token |
-| --- | ---: | ---: | ---: | ---: |
-| DeepSeek | 26/30 | 2,167,200 | 164 | 26,505 |
-| GLM | 25/30 | 2,736,858 | 206 | 26,747 |
-
-本表仅汇总 InFocus。两种原生预设只测公开题，三款对照插件还各自测了自带的专项题。O08 扫描票据题因图像读取失败，已从本次横评中排除。
-
-<details>
-<summary>评测环境、题库、统计方法与安装包校验</summary>
-
-2026-12-15，Windows 11，DeepSeek Harness Desktop `0.3.0-rc.2`。模型为 OpenCode Go 1214 的 DeepSeek V4.1 Flash 与 WorkBuddy GLM-5.3-Flash，思考等级均为 `high`。各组合运行一次，统计包括未通过任务和缓存输入。不同渠道的 Token 无法直接换算为费用。
-
-原生 Standard（`standard`）和 PTC（`ptc`）使用独立临时配置，未安装任何参评插件。四款插件分别单独安装。InFocus 使用 `focus_ptc`，OPS 使用 `ops-ptc`，Flash 使用 `flash-lean-ptc-v3`，Live Compact 搭配官方 `ptc`。均采用各自默认设置。两种原生预设和四款插件都测了相同的 8 道公开题。专项题只比较 InFocus 与题库所属插件。
-
-主表、专项题与长会话共覆盖 192 个会话、400 个评分轮次、1,824 次模型请求。Deep PTC 对照单独统计。每个模型的 InFocus 独立任务为 8 道公开题、10 道 OPS 题和 12 道 Flash 题。两组长会话包含相同的 23 道日志题，分别计分，不并入 30 题。
-
-InFocus 使用本次发布前已完成的 `high` 记录，三款对照插件与两种原生预设随后分批补测。相同任务已核对题面和初始文件摘要。上下文均为 1,000,000 Token，DeepSeek 和 GLM 的单请求输出上限分别为 384,000 和 131,072。未设置会话请求次数或时长上限。模型按渠道标识，未独立验证上游权重。每次请求核对返回的模型标识和用量，再与宿主汇总比对。渠道自行管理缓存，未强制冷启动。
-
-总 Token = 未缓存输入 + 缓存读取 + 缓存写入 + 输出。推理 Token 已包含在输出中。百分比变化以对应的对照插件为分母。所有正常失分均保留。DeepSeek 的 InFocus P04 有一次记录文件占用导致的中断，在干净工作区补跑，未计入中断会话的 44,489 Token。
-
-本次对比排除了 O08 扫描票据题。InFocus 的预评测中，两个模型都无法使用 `read_image` 读取扫描件，随后走了不同的 OCR 处理路径。确定对比范围后，其他三款插件未跑此题。结果仅适用于表中任务。
-
-- 公开题来自 [Terminal-Bench](https://github.com/laude-institute/terminal-bench/tree/d28711d0da2675d0bb1d56de45ae5df6082438a3/original-tasks) 与 [Aider Polyglot](https://github.com/Aider-AI/polyglot-benchmark/tree/7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f/python/exercises/practice)，各 4 题。提交后运行随题测试，前者把 `/app/` 路径改为相对路径。
-- [OPS 0.5.8](https://github.com/T-Auto/dsh-ops/tree/v0.5.8/bench/tasks) 使用原题库生成器与验收器。[Flash 0.4.2](https://github.com/LarryE135/dsh-flash-presets/tree/v0.4.2/benchmarks/office) 使用 O01–O07 和 P01–P05，按公开规则在本地复算。结果与上游未公开的加权评分不可互换。
-- [Live Compact 1.1.20](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/v1.1.20/test/live-fill) 的独立 FILL 采用原始回答评分器，扩展会话另核对工作区、回忆和配置。第 1 轮检查回答是否含预期报错，7、13、19 轮只检查正常结束和文件约束。未复现上游 Linux 命令审计和盲评。
-
-| 插件 | 实测包 SHA-256 |
-| --- | --- |
-| InFocus 0.1.1 | `40e4800146ecd4509a022759ebf63784f9bf266bc48f4c9a688cb5f22ce98af9` |
-| OPS 0.5.8 | `28fb578de7e1a2d5122bd2bae16c0b8495dcc1c9a7ee1a043bafbdcce6f6226e` |
-| Flash 0.4.2 | `da28ebf0b3d364635da737eda34358a71404dfb858721901f8ed5e6e7db8b97c` |
-| Live Compact 1.1.20 | `5fff52c90aee90294a247d94e5cf329136aed1e6decd9e783621eb0833b93782` |
-
-InFocus 发布包更新了说明、npm 元数据和文档清单。全部 15 个运行模块及插件入口配置均与实测包逐字节一致。发布包的 SHA-256 见 [GitHub Release](https://github.com/HinataYoki/dsh-infocus/releases/tag/v0.1.1)。
-
-</details>
-
-[下载主表及专项评测 CSV](https://raw.githubusercontent.com/HinataYoki/dsh-infocus/main/docs/benchmark-high.csv) · [在线查看 400 条结果](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.csv)
-
-## 适用场景
-
-| 你要做什么 | InFocus 如何帮助模型 |
-| --- | --- |
-| 看懂跨文件调用 | `read_files` 批量读取文件或提取代码大纲，`grep_context` 把相邻命中合并成带行号的上下文 |
-| 跨文件改名或修改配置 | `rename_identifier` 按标识符边界匹配，`replace_many` 按字面量和指定次数替换。默认预览，应用后逐行回读核验 |
-| 排查测试失败 | 折叠可识别的重复成功日志，优先展示失败、断言和中断信息。模型可以从原始结果中继续提取细节 |
-| 汇总长日志或大文件 | 在预算内补齐被截断的本地读取，按行号核对完整性。程序可以只把统计结果和异常样本带回对话 |
-
-选中 **InFocus (PTC)** 后，可以直接提出这样的任务。
-
-> 在 src 和 test 里找出所有 parseConfig 的引用。先列出需要修改的文件和行号，标明注释和字符串里的命中，等我确认后再改名并运行测试。
+> **0.1.5 更新**　默认加强搜索定位、长日志核对、改动回读和失败回执。四个辅助工具开箱可用，原有开场和工具说明保持不变。新工具说明、合批指导与跨预设回执均可单独试用，默认关闭。[查看版本对照](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-release.md)
 
 ## 安装
 
-需要启用官方 PTC 预设的 DeepSeek Harness 和 Node.js 22.19.0 或更高版本。本次在 Windows 11、Desktop `0.3.0-rc.2` 上验证。
+在 DeepSeek Harness Desktop 中启用官方 **PTC**，使用 Node.js **22.19.0** 或更高版本。以下步骤在 Windows 11、Desktop `0.3.0-rc.2` 上验证。
 
-### 插件管理器
+1. 在[插件管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-plugin-manager/README.md)中选择「添加插件」，输入 `dsh-infocus@0.1.5`。
+2. 启用插件，在会话的预设列表中选择 **InFocus (PTC)**。默认模型、思考等级和请求上限沿用宿主设置。
+3. 直接描述任务和验收条件，无需手写工具调用。例如，可以先让模型预览改动。
 
-在 Desktop 的[插件管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-plugin-manager/README.md) 中选择「添加插件」，输入以下 npm 包名。
+> 找出 src 和 test 中 parseConfig 的引用，列出文件和行号，单独标出注释和字符串里的命中。先给我看改名范围，等我确认再改动并运行测试。
 
-```text
-dsh-infocus@0.1.1
-```
-
-安装并启用后，在预设列表中选中 **InFocus (PTC)**。插件不会更改默认模型、思考等级或会话请求上限。
-
-### Windows 命令行
+<details>
+<summary>Windows 命令行安装</summary>
 
 首次使用先启动 Desktop 完成初始化，再完全退出应用（包括系统托盘）。在 PowerShell 7 中运行以下命令。如果安装在其他位置，请调整 `$cli`。
 
 ```powershell
 $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $cli plugin --profile desktop add dsh-infocus@0.1.1 --registry=https://registry.npmjs.org
+& $cli plugin --profile desktop add dsh-infocus@0.1.5 --registry=https://registry.npmjs.org
 ```
 
 如果访问 npm 官方源较慢，可将上方命令中的 `--registry=https://registry.npmjs.org` 换成 `--registry=https://registry.npmmirror.com`，无需更改 npm 全局设置。
+
+</details>
 
 <details>
 <summary>从 GitHub Release 安装</summary>
@@ -276,7 +37,7 @@ $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\
 
 ```powershell
 $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
-& $cli plugin --profile desktop add https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz
+& $cli plugin --profile desktop add https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/dsh-infocus-0.1.5.tgz
 ```
 
 </details>
@@ -284,11 +45,13 @@ $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\
 <details>
 <summary>离线安装与 SHA-256 校验</summary>
 
-下载 [dsh-infocus-0.1.1.tgz](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/dsh-infocus-0.1.1.tgz)。在下载目录打开 PowerShell 7，核对 [SHA-256 校验值](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.1/SHA256SUMS.txt) 后安装。
+在同一目录下载 [dsh-infocus-0.1.5.tgz](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/dsh-infocus-0.1.5.tgz) 和 [SHA256SUMS.txt](https://github.com/HinataYoki/dsh-infocus/releases/download/v0.1.5/SHA256SUMS.txt)。在下载目录打开 PowerShell 7，按文件名和 SHA-256 校验后安装。
 
 ```powershell
-$file = (Resolve-Path .\dsh-infocus-0.1.1.tgz).Path
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne '9fa080ce6eed44ff9d086e45447e161bdf94198d5f6b1c357be1dc64ff387ce4') {
+$file = (Resolve-Path -LiteralPath .\dsh-infocus-0.1.5.tgz -ErrorAction Stop).Path
+$pattern = '^([0-9a-fA-F]{64})  ' + [regex]::Escape([IO.Path]::GetFileName($file)) + '$'
+$entry = @(Select-String -LiteralPath .\SHA256SUMS.txt -Pattern $pattern -CaseSensitive -ErrorAction Stop)
+if ($entry.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $entry[0].Matches[0].Groups[1].Value) {
     throw '安装包校验失败，请重新下载。'
 } else {
     $cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
@@ -298,69 +61,72 @@ if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne '9fa080ce6eed44
 
 </details>
 
-已安装旧版时，可以直接用新安装包升级。重新打开 Desktop 并选择 **InFocus (PTC)**。切回官方 Standard 或 PTC 即可停用该预设的增强功能。[配置选项](#使用与配置) · [卸载](#卸载)
-
-## 使用与配置
-
-默认设置即可使用。切换到 **InFocus (PTC)** 时，四个辅助工具从首轮起就能使用，模型自行选择是否调用。
-
-| 常用选项 | 默认值 | 何时关闭 |
-| --- | --- | --- |
-| `compactTools` | `true` | 需要定时任务、插件管理工具或完整的官方 SDK 说明时 |
-| `codeTools` | `true` | 只想使用官方工具，同时保留 InFocus 的读取共享、大文件补齐和输出处理时 |
-
-两个选项相互独立。插件详情页目前没有这些开关。完全退出 Desktop 后，编辑 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`。例如，恢复完整的官方 SDK 说明时，可以在现有 YAML 列表中加入下列设置。如果已有 `dsh-infocus` 条目，合并到它的 `config` 即可。保存后重新启动 Desktop。
-
-```yaml
-- id: dsh-infocus
-  config:
-    compactTools: false
-```
+### 从源码打包
 
 <details>
-<summary>故障排查与开发者统计</summary>
+<summary>安装未发布的开发版</summary>
 
-| 选项 | 默认值 | 用途 |
-| --- | --- | --- |
-| `outputDenoise` | `true` | 排查结果省略问题时设为 `false`。基础预览、读取补齐和测试回执仍然保留 |
-| `executionCompat` | `true` | 排查补丁或搜索表达式的兼容问题时设为 `false`，由宿主直接处理原始参数 |
-| `metrics` | `false` | 开发者可订阅 `infocus/metrics` 事件，查看每段程序的调用、读取、缓存与输出统计 |
+在仓库根目录打开 PowerShell 7，先运行测试，再将本地包放入独立目录。完全退出 Desktop 后执行安装。发布包的 SHA-256 仅用于核对上面的 GitHub Release。
 
-插件不写入统计文件。每段程序最多记录 4,096 个调用的明细，不包含参数、正文或路径。配置只接受布尔值。
-
-**开发预览版用户**请从用户补丁中删除已移除的 `toolHints`、`runtimeInspect` 和 `fusedTools`，即使值为 `false` 也要删除。否则宿主加载插件时会报告未知配置。
+```powershell
+npm test
+if ($LASTEXITCODE -ne 0) { throw '测试失败，未打包。' }
+$dir = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("dsh-infocus-" + [guid]::NewGuid()))
+$name = npm pack --silent --pack-destination $dir.FullName
+if ($LASTEXITCODE -ne 0) { throw '打包失败，未安装。' }
+$file = Join-Path $dir.FullName $name
+$cli = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
+& $cli plugin --profile desktop add $file --offline
+```
 
 </details>
 
+## 优化流程
+
+PTC（Programmatic Tool Calling）允许模型写一小段程序调用多个工具。例如，模型可以在程序中读取一组配置，算出需要修改的文件并验证结果，最后只展示发生变化的行和失败原因。宿主仍然逐次处理工具权限、审批和取消。
+
+| 阶段 | 交给工具做的事 | 模型需要判断的事 |
+| --- | --- | --- |
+| 开始任务 | 只精简与已知条目完整匹配的官方 SDK 说明，默认隐藏定时任务和插件管理入口。用固定的短指导说明合批和验收 | 理解目标、修改范围和需要确认的条件 |
+| 找到依据 | 批量读文件、提取声明和标题、合并相邻搜索窗口。长搜索优先保留诊断和较少出现的字面命中 | 选择相关文件，判定是否还有具体缺项 |
+| 读取与计算 | 复用同一代理内符合条件的读取。对未指定范围的本地文本，在预算内自动续读并核对版本和行号。程序用原值计算 | 判断预览能否支持结论，必要时取指定行或精确统计 |
+| 修改与测试 | 核对替换次数，合并补丁，逐行回读，按需运行指定测试。回执区分文本核验、测试失败和执行错误 | 选择修复方案，检查行为与未覆盖的验收项 |
+| 交付结果 | 合并可核实的重复预览，保留变动区间、原始错误和可定位的异常。对完整规律日志给出计数及全部例外 | 引用证据作答，遇到冲突、现场变化或明确复核要求时再查 |
+
+### 工具怎么选
+
+在本次验证的 Windows Desktop 环境里，模型调用一个外层 `run_code`，程序内可用 29 个工具。默认保留原有精简说明和开场。可开启 `batchGuidance`，让一段固定的短指导提示模型何时选用四个辅助工具、哪些步骤适合合批。实际工具由宿主和配置决定，不按题目切换。
+
+- **已知文件。** 单文件或指定行用 `read`。已知一组路径时用 `read_files` 并发读取，在程序中从原值计算答案。
+- **定位原文。** 先找路径用 `glob`，只需命中行用 `grep`。需要前后文时，`grep_context` 一次搜索并校验相邻行。
+- **批量修改。** 一处替换用 `edit`。多个确定的单行替换用 `replace_many`，按标识符边界改名用 `rename_identifier`。多行或结构调整用 `apply_patch`。
+- **运行命令。** 按要求直接执行指定命令，检查退出码、标准输出和标准错误。需要统计时，在程序里处理返回值。修改后的指定测试也可以交给写入工具。
+
+**合批以信息齐全为前提。** 一次程序可以读多份配置、计算差异并列出依据。范围和授权明确时，修改工具可在一次调用中核对次数、提交补丁、回读并运行指定测试。遇到歧义、部分写入或证据冲突时，先查清现场。用户明确要求的复查始终保留。
+
+[29 个工具的选择依据、调用示例与限制](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/tool-reference.md#选择工具)
+
+### 结果可信到什么程度
+
+- **原值和预览各有用途。** 程序用原值计算。整文件读取无法安全补齐时会失败，指定 `offset` 或 `limit` 时保留宿主分页语义。大纲、选取的窗口和带省略标记的预览不能证明没有其他命中。
+- **核对相邻行。** 前一次搜索仍可见，且本次短读取逐条覆盖并核对了全部命中时，工具可以在原页上标出命中、上一行和下一行。重叠邻行同时标注两处关系，不增加读取。
+- **去重只影响展示。** 写入或执行命令会使读取缓存失效。跨程序去重只引用同一轮仍可见的相同完整预览。更换历史、换轮或无法核实时恢复原文。再次索取已省略的预览会重新展示。命令和权限检查照常执行。
+- **计数注明范围。** 工具会逐行核实规律日志和连续记录，保留重建规则、所有例外与位置。多段标准输出合在一起时，分别注明日志区间，保留分隔行、诊断和命令尾部。证据放不下则明确标记节选。Node 测试的通过项与独立汇总一致时，才按该格式省略部分通过项名称。
+- **写入有回读依据。** 小范围修改预览附原文和行号。次数不符会指出规则、文件、期望和实际次数或下界。提交并核验成功后可展示新行，注明测试前的状态。测试可能再次改动文件。
+- **失败要看得见。** 插件会补发程序未展示的测试失败。后台、超时、中断、输出不完整，或 PowerShell 外层返回 0 但有明确的子程序启动失败诊断时，都不会报告测试通过。
+
 ## 四个辅助工具
 
-这些函数由模型在 `run_code` 内通过 `tools` 调用。单文件按行读取或只需搜索命中列表时，模型仍可直接调用官方 `read` 和 `grep`。下面四个入口均沿用宿主的权限和审批流程。批量修改和标识符改名默认只预览，只有显式传入 `apply: true` 才会提交补丁。
+以下函数由模型在本地 `run_code` 中调用。单文件按行读取和简单搜索仍可直接使用官方 `read`、`grep`。
 
-| 需要完成的操作 | 调用方式 | 返回内容 |
-|---|---|---|
-| 多文件或结构 | `tools.read_files({paths})` | 路径按输入顺序去重，每组并发最多 4 个。直接返回数组，每项含 `path`、`totalLines`、`outline` 和编号行 `lines`。加 `outline: true` 只返回疑似声明和标题，保留原行号和总行数，可能遗漏或误判 |
-| 搜索并查看上下文 | `tools.grep_context({pattern, path})` | 合并相邻窗口，返回 `total`、`windows` 和可能的 `incomplete`。默认前 6 个命中、前后各 2 行。`max_matches` 范围 1–12，`before`、`after` 范围 0–10。越界整数按边界值处理，预览会标明调整 |
-| 标识符文本改名 | `tools.rename_identifier({path, from, to})` | 文件或目录可配 `include`，也可用 `paths` 列出文件。可用 `expected_count` 约束总次数。按标识符边界匹配，注释、字符串和同名符号也可能命中 |
-| 批量字面替换 | `tools.replace_many({edits})` | 1–32 条按顺序执行的单行字面替换，可跨文件。每条指定 `path`、`from`、`to` 和精确次数 `count`（默认 1）。仅支持已有文本文件 |
+| 工具 | 适用场景 | 关键约束 |
+| --- | --- | --- |
+| `tools.read_files` | 按输入顺序去重并发读取多个文件，`outline: true` 只取疑似声明和标题 | 一批 1–32 个文件，大纲可能漏项 |
+| `tools.grep_context` | 搜索正则，返回带行号的上下文并合并相邻窗口 | 默认前 6 个命中、前后各 2 行，留意 `incomplete` |
+| `tools.replace_many` | 跨文件执行一组有序的单行字面替换 | 每项 `count` 默认 1，实际次数必须吻合 |
+| `tools.rename_identifier` | 按标识符边界批量改名，可用 `expected_count` 限定总次数 | 文本匹配也会命中注释、字符串及不同作用域的同名符号 |
 
-<details>
-<summary>修改示例、校验范围与测试回执</summary>
-
-两个修改工具默认返回预览状态、替换次数和变更行号。需要完整补丁时传 `include_patch: true`，再从结果的 `input` 取出。这个参数与 `apply: true` 互斥。预览不会写文件或运行测试。改名搜索不完整或次数不符时停止。批量读取和改名每批接受 1–32 个候选文件，最多 4 MiB（每行计一个换行符）、80,000 行。补丁包含文件上下文，最多 512 KiB。
-
-例如，已确认替换范围和次数时，可在同一次程序里执行改名并检查结果。
-
-```js
-const result = await tools.rename_identifier({
-  path: 'src', include: '*.js', from: 'oldName', to: 'newName',
-  expected_count: 6, apply: true
-})
-inspect(result)
-```
-
-`verified` 表示官方 `apply_patch` 报告操作完成，且初始候选文件的文本行逐行符合预期。该检查不覆盖换行符编码、候选集外文件或程序行为。改名按文本匹配，作用域、字符串或注释有歧义时应先预览。未传入测试命令时仍需执行任务要求的测试。写入或回读失败时可能已有部分修改生效，应先检查现场再决定是否重试。
-
-两个写入工具都可以附带一条明确授权的 `test` 命令。插件先检查本地 `pwsh` 是否可用，确认补丁及文本核验成功后才通过宿主执行命令。预览不运行命令。
+两种修改工具**默认只预览**。下例假设用户已确认替换范围和测试命令。显式设置 `apply: true` 后，工具才会提交补丁，回读成功后再运行测试。
 
 ```js
 inspect(await tools.replace_many({
@@ -368,56 +134,163 @@ inspect(await tools.replace_many({
     { path: 'src/limits.js', from: 'limit = 8', to: 'limit = 16' },
     { path: 'test/limits.js', from: 'equal(limit, 8)', to: 'equal(limit, 16)' }
   ],
-  apply: true, test: 'node --test test/limits.js'
+  apply: true,
+  test: 'node --test test/limits.js'
 }))
 ```
 
-同一代理只保留最近一份修改计划。每次仍通过宿主读取候选文件，目录搜索也会重新执行。规则和所有候选文件路径、文本的摘要一致时复用补丁及预期文本，返回 `reused: true`。内容变化时按最新输入重新规划，次数不符时停止。权限和测试结果不会被缓存。
+`verified` 只确认候选文件的文本行符合预期。`passed` 只说明指定测试命令通过。遇到 `test_failed` 或 `test_error` 时，文件可能已经修改，先查看 `testResult` 和现场。插件不会自动回滚或重放修改。
 
-`checked` 是测试前逐行核验的文件数。`rename_identifier` 的 `remaining` 是回读时这些文件中旧标识符的剩余次数，范围仅限候选文件。执行测试后，展示回执汇总替换量、已核验文件数、测试命令摘要、退出状态和输出。程序未主动输出时也会附上测试回执。`passed` 表示指定命令退出码为零且无中断信号，`test_failed` 表示命令未通过，`test_error` 表示被拒绝或执行结果不可用。回执只说明这条命令的结果，任务是否完成仍需按验收要求判断。后两种失败情况下文件修改已经核验，不会自动重放或回滚。查看 `testResult` 中的退出信息和输出摘录，只补做未覆盖的检查。命令若改写文件，应重新核验受影响的部分。
+[工具参数、改名示例、读取预算与回执边界](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/tool-reference.md)
 
-</details>
+## 实测效果
 
-例如，统计多个文件中的待办事项时，可以只回传每个文件的计数。
-
-```js
-const files = await tools.read_files({ paths: ['src/a.js', 'src/b.js'] })
-inspect(files.map(({ path, lines }) => ({ path, count: lines.filter(line => line.text.includes('TODO')).length })))
-```
-
-## 原理与限制
-
-- **减少重复读取**。同一代理可以共享符合条件的文件读取，写入或执行命令后缓存失效。读取和续页仍经过宿主检查。
-- **区分计算和展示**。普通读取遇到截断时，在预算内补齐并验证版本和行号。模型看到的长结果预览会标注省略，程序仍可计算原始值。无法安全补齐时默认读取会失败。
-- **减少重复输入**。精简已识别的 SDK 说明，折叠可核对的整段回显与重复成功日志。自定义拼接、选择性输出和不完整结果可能保留原文。实际 Token 消耗也取决于模型的读写方式和请求轮数。
-- **保持预设隔离**。仅在 `focus_ptc` 内生效，切换回官方 Standard 或 PTC 即可恢复原有行为。插件不读取用户消息来判断任务类型。
+**先验收任务，双方都通过后再比较 Token 用在了哪里。** [0.1.1 与 0.1.5 默认配置的八题验收](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-release.md)和下方发布前实验均使用 `focus_ptc` 和 OpenCode Go 的 `deepseek-v4.1-flash`、`high`。每个输入每版各跑一次，按批次比较。
 
 <details>
-<summary>读取、预览与执行边界</summary>
+<summary>发布前实验与合批指导的取舍</summary>
 
-- **并发读取**。同一代理在本地 `run_code` 内的普通文本读取可以复用相同路径、标识、版本和大小的文件内容，包括先后调用 `read`、`read_files` 等工具的情况。已验证文本只在连续程序之间沿用。每次仍走宿主授权和文件状态检查。缓存只用于先检查状态再读取文本的路径，单文件最多 2 MiB，累计最多 64 项、4 MiB。流式及宿主一体化读取照常执行。写入、命令和其他非只读操作使缓存失效，代理结束后由垃圾回收释放。
+### 合批与证据交付
 
-以下四项增强展示行为默认开启，可用 `outputDenoise: false` 关闭。
+**0.1.5 保留工具回执改进，合批指导默认关闭。** 最后一组自由选工具的八题，基线 B 与候选 Q 均通过 8/8。Q 的内层调用从 76 次降到 65 次，但请求从 37 增至 39，后续未缓存输入从 26,246 增至 52,739 Token，输出从 10,815 增至 15,938 Token。现有数据不足以说明整体效率或通过率提高。
 
-- **程序输出降噪**。按本次程序内工具结果的指纹识别完整 JSON 回显、整份文件及带文件名的原文。长文件回显共享预览预算，需要细节可指定行范围。成功写入的 JSON 回执用 `textDelta` 标出共同首尾行数、变动区间及末尾换行，完整值仍留在程序中。多文件拼接时只缩短边界清楚、与整份文件完全匹配的片段。嵌套 JSON 可按完整变更对象匹配，保留额外计算字段。失败补丁和无法匹配的输出保留原文。
-- **透明去重**。当前一次完整预览仍可从同一会话的相邻工具结果确认时，重复的整段预览可缩为提示，再次请求会重新展示。对于较大的读取和搜索预览，仅当本轮先前发布了相同的整段结果，且当前程序单独输出该预览时才提示复用。嵌入其他文字的片段、测试回执、命令诊断和不完整搜索不参与这项复用。预览相同只说明可见部分一致。换轮或遇到上下文压缩、裁剪事件后恢复原文。对可精确识别的行数组和搜索结果省去重复字段，折叠短成功日志中的连续重复行。宿主仍执行读取、搜索和命令，程序收到的原始值不变。
-- **回显核对**。`read` 和 `read_files` 的整文件行数组、带路径或连续行号的文本，只有与本次程序取得的完整内容逐行一致时才参与预览。指定范围、单独选取的行和改写的内容保留原样。直接打印完整 `stdout.text` 时，仅对正常退出、无标准错误、无截断的连续成功记录或相同进度行做折叠，保留首尾、略去条数以及其他行。需要查看中间细节时可从原始值中筛选或切片。
-- **长结果预览**。搜索会优先保留可见行中的字面命中与诊断，Shell 会优先展示测试失败、断言和中断信息。完整回显的 `grep.matches` 数组或单文件编号列表经识别后可压缩为约 4 KiB 的预览。用 `|` 连接多个简单字面词时，预览优先保留命中较少的词。程序仍可访问全部匹配并自行筛选。一次程序中可识别的整文件预览、原文和行数组回显共享约 12 KiB 展示预算，重复长预览可合并。预算不限制结构化结果、未识别的计算输出或宿主提示。预览可能遗漏细节，明确请求 1 到 32 行时保留原始展示。
-- **权限和执行**。工具调用、审批、写入和取消沿用宿主机制。Windows 上的命令由宿主提供的 PowerShell 执行。切换到官方 Standard 或 PTC 预设即可使用原有行为。
+本轮共 100 个会话、396 次真实请求。B 是上一轮的开发包。G、H、J、Q 分别用八个新输入与 B 对照。J 保留 H 的开场并增强混合输出。L 是未采用的较长引导。版本字母仅在本轮内有效。
 
-本地 PTC 的更新补丁可自动纠正末尾的 `*** End of Patch` 和增删行后单独一行的 `}` 缺少上下文前缀的问题。仅含简单字母数字下划线的 `foo(?!Legacy|Async)` 类搜索先通过宿主搜索前缀再过滤。修正后的请求仍通过宿主权限检查，不重试已执行的修改。
+| 版本 | 验收 | 模型请求 | 后续未缓存输入 Token | 输出 Token | 后续命中率 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| B → G | 8/8 → 7/8 | 26 → 26 | 14,159 → 15,100 | 7,398 → 7,900 | 92.77% → 92.39% |
+| B → H | 8/8 → 8/8 | 36 → 34 | 20,915 → 21,512 | 11,310 → 11,993 | 93.20% → 92.42% |
+| H → J | 2/2 → 2/2 | 16 → 2 | 13,046 → 0 | 9,678 → 498 | 93.53% → — |
+| B → J | 8/8 → 6/8 | 21 → 25 | 10,526 → 19,996 | 5,564 → 7,876 | 93.13% → 91.45% |
+| J → L | 4/4 → 4/4 | 18 → 18 | 9,270 → 12,880 | 5,320 → 5,954 | 93.55% → 91.38% |
+| B → Q | 8/8 → 8/8 | 37 → 39 | 26,246 → 52,739 | 10,815 → 15,938 | 92.08% → 88.41% |
 
-普通读取与批量读取共用并发上限，默认 10，跟随预设中显式配置的 `maxParallelSubCalls`。
+**验收列保留所有失败。** 其余列只比较同组双方均通过的题。后续指首个真实请求之后，命中率按缓存读取量除以后续输入总量计算。各组输入不同，不宜按表格顺序解读为持续进步。
 
-### 大文件读取
+**固定第一段程序能单独检验回执。** H → J 两题都把日志和命令结果合在同一条标准输出里。双方首次缓存读各 17,280 Token。H 还执行了 14 段程序，J 拿到回执就答对了，没有后续请求可算命中率。这个结果只说明该类证据可以一次交付。其他组从第一步起由模型自由选择工具。
 
-在 InFocus 的本地 `run_code` 中，`tools.read({file_path})` 读取普通文本文件时，如果宿主只返回了部分行或标记了单行截断，InFocus 会优先复用本次读取的完整文本。无法取得原文时，插件尝试通过宿主逐页续读，检查版本和行号连续性。补齐后的 `lines` 可供程序计算，直接查看文件或单独回显补齐后的整段原文时会显示预览。程序自行转换或混合输出的内容仍可能很长。
+**通过率与工具选择要一起看。** B → H 首次修改正确从 3/4 到 4/4，内层调用从 60 降到 43，后续未缓存输入和输出却都增加。B → J 中，J 一题取错相邻行，一题的最终 JSON 无法解析。Q 增加了相邻行标记。最终 JSON 的正确性仍需模型负责。
 
-- 每次自动补齐最多 1 MiB、20,000 行，最多续读 24 页。一次 `run_code` 累计补齐预算为 4 MiB、80,000 行。正常完整返回的小文件不计入预算。
-- 超过预算、文件版本发生变化或无法安全补齐时，默认读取会失败。需要预览时请明确指定 `offset` 或 `limit`。大规模汇总可使用本地脚本读到文件末尾并核对记录数。
-- 显式指定 `offset` 或 `limit` 的调用保留宿主分页和单行限制，包括 `offset: 1`。手动分页时应根据实际返回的末行继续读取，核对 `totalLines` 和截断标记。远程执行不启用自动补齐。
+**在这组实验中，候选 S 只做了离线回放。** 默认开场与 B 一致，启用 `batchGuidance` 时与 Q 一致。固定 Q 的两段程序，逐个打印五个文件对象的回执从 49,578 降至 2,181 字节，四组相邻证据全部保留。另一条带行数的日志回执从 18,599 降至 5,244 字节，同批脚本和数据得以完整展示。字节变化没有回填到线上 Token 统计。
+
+[逐题结果、回执回放、工具选择及分步 Token 用量](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-batches.md)
 
 </details>
+
+<details>
+<summary>上一轮 29 个工具的说明与回执对照</summary>
+
+### 29 个工具的选择与回执
+
+**这轮验证保留了原有开场和工具说明。** 在最后一组日志核对和跨文件改名中，两版均通过 2/2。首轮输入逐题相同，模型请求合计从 10 次降到 8 次，后续未缓存输入从 8,141 降到 3,553 Token，输出从 5,300 降到 1,974 Token。后续缓存命中率为 91.14% 和 94.18%。少掉的两次请求都来自日志题。每题各跑一次，无法推断整体提效比例或费用变化。
+
+**29 条新说明仅供试用。** 在六题独立验收中，基线通过 6/6，包含新说明和回执改动的候选版通过 5/6。模型抄错了一个相邻行 ID，无法把这次失分单独归因于说明。共同通过的五题各用 22 次请求，候选的后续未缓存输入更多，`sdkHints` 因此默认关闭。
+
+**工具使用集中在少数入口。** 64 个自由选工具的会话共调用 10 种工具，`read` 和 `pwsh` 占 337/476 次。八个需要相邻行的会话都没选 `grep_context`。这一项适合让程序按行号取值。另有 19 种工具在这组任务中没有实际调用记录。
+
+以原开发版 I 为基线，U 是当时选定的默认配置。版本字母与上方实验独立。每组均由模型自行选工具，先后顺序换位。后续指每次会话首个请求之后的全部请求。验收列计入全部题目，其余列只比较双方都通过的题。
+
+| 版本 | 验收 | 模型请求 | 后续未缓存输入 Token | 输出 Token | 后续命中率 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| I → K | 6/6 → 6/6 | 21 → 22 | 13,636 → 11,270 | 6,478 → 5,916 | 91.50% → 92.56% |
+| I → M | 6/6 → 6/6 | 25 → 21 | 14,737 → 10,977 | 7,100 → 5,253 | 92.73% → 92.41% |
+| M → N | 4/4 → 4/4 | 19 → 18 | 12,316 → 16,158 | 6,500 → 6,844 | 91.99% → 89.65% |
+| I → P | 4/4 → 4/4 | 18 → 14 | 13,565 → 12,031 | 5,453 → 3,599 | 91.06% → 89.10% |
+| I → Q | 6/6 → 5/6 | 22 → 22 | 13,799 → 19,190 | 6,284 → 6,058 | 92.59% → 90.30% |
+| I → S | 4/4 → 4/4 | 23 → 19 | 14,648 → 13,027 | 7,749 → 6,749 | 93.19% → 92.29% |
+| I → U | 2/2 → 2/2 | 10 → 8 | 8,141 → 3,553 | 5,300 → 1,974 | 91.14% → 94.18% |
+
+只缩短说明的 K 少了 820 个首轮 Token，但多一次请求。M 增加按任务选工具的依据。N 又在四个入口加了五句提示，后续未缓存输入增加，未采用。P 和 Q 沿用 M 的说明，分别补齐固定格式事件的邻行和带名称的命令回执。S 恢复原有说明，增加文件尾部总数核对。U 进一步把预览原文移回展示层，保留原有返回结构。
+
+固定模型曾写过的第一段程序，再让模型独立完成两次配送修复。P、Q 均通过，两版各用 5 次模型请求，首次缓存读取相同。Q 的首次未缓存输入从 10,912 降到 3,717 Token，后续未缓存输入从 3,116 增到 3,425 Token。这组只验证回执交付，单独统计。
+
+[逐题分析、29 个工具明细、逐请求用量与反例](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-selection.md)
+
+</details>
+
+<details>
+<summary>查看早期回执及全局指导实验</summary>
+
+### 工具回执对照
+
+对比开发基线 G 与增加完整差异清单和字段统计的 I。
+
+| 任务与指标 | G | I |
+| --- | ---: | ---: |
+| 两道修复题通过隐藏验收 | 2/2 | 2/2 |
+| 修复 · 模型请求 | 9 | 7 |
+| 修复 · 首次取证的输出 Token | 215 | 300 |
+| 修复 · 修改与验证的输出 Token | 849 | 1,000 |
+| 修复 · 辅助步骤的输出 Token | 799 | 190 |
+| 修复 · 最终作答的输出 Token | 572 | 478 |
+| 修复 · 首次请求之后的未缓存输入 Token | 5,784 | 4,741 |
+| 日志与命令核对 · 正确字段 | 8/8 | 8/8 |
+| 核对 · 工具文本字节 | 20,130 | 12,779 |
+| 核对 · 模型请求 | 6 | 10 |
+| 核对 · 输出 Token | 3,154 | 5,716 |
+
+**修复时，更多输出落在了取证、修改和验证上。** 在配送配置和 npm 包入口两题中，这些回复占全部输出的比例从 43.7% 增至 66.1%。按整次回复分类，包含推理。辅助步骤也可能是必要的阅读和纠错。包入口题没有触发新增的字段统计，两题无法证明普遍提效或通过率提升。
+
+**回执变短后，模型仍可能反复核查。** 在核对题中，I 第 3 次程序执行后已有作答依据，后续 6 次工具调用对应 4,697 个输出 Token，包含解析出错后的恢复工作。应保留用户要求的复核和修改后的回归验证。
+
+### 开场指导对照
+
+随后只调整 `focus_ptc` 的静态指导，工具实现、权限和模型保持一致。候选版更强调在同一段程序中用工具原值计算，已有证据满足要求时直接作答。两组核对各跑一次，两道修复换用新数据。
+
+| 原指导 → 候选指导 | 验收 | 模型请求 | 后续未缓存输入 Token | 输出 Token |
+| --- | --- | ---: | ---: | ---: |
+| 日志与命令核对 | 各 16/16 个字段 | 12 → 6 | 10,094 → 2,421 | 6,058 → 1,579 |
+| 配送与包入口修复 | 各 2/2 题 | 8 → 9 | 5,097 → 6,871 | 1,965 → 2,953 |
+
+**保留原指导。** 核对时，两份证据都已齐全后，额外的工具调用从 6 次降到 0 次。修复时，候选版有一次写错版本字段，随后返工。后续实验因此保留这段全局指导，单独调整工具说明和回执。[开场拆分、逐请求记录与判断依据](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-guidance.md)
+
+</details>
+
+**缓存单独核对。** 预设使用静态指导，不追改历史消息来去重。首个请求受缓存冷暖影响，后续未缓存输入还受请求次数、历史变化和服务端复用影响。数据无法直接换算为费用或模型注意力。
+
+[工具回执逐题、逐请求与回放](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-receipts.md) · [上下文与缓存机制](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/context-cache-audit.md)
+
+<details>
+<summary>查看 0.1.1 发布版的独立八题对照</summary>
+
+每组单次运行。与官方 PTC 相比，InFocus 在 DeepSeek 上通过 5/8，官方 PTC 为 4/8。在 GLM 上分别为 6/8 和 5/8。这组题和开发版实验使用不同的任务和安装包，分开解读。
+
+[六组预设、Deep PTC 独立对照及专项评测](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.md) · [400 条逐题记录](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-high.csv) · [早期 max 评测](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-max.md)
+
+</details>
+
+## 使用与配置
+
+默认配置仅增强 **InFocus (PTC)**。切回官方 Standard 或 PTC 即可恢复原有行为。选项只接受布尔值。
+
+| 选项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `compactTools` | `true` | 精简已识别的 SDK 说明。需要完整说明、定时任务或插件管理工具时关闭 |
+| `codeTools` | `true` | 在宿主能力允许时注册四个辅助工具，关闭后仍保留读取和输出处理 |
+| `outputDenoise` | `true` | 精简可核对的完整回显。关闭后仍保留基础预览、读取补齐和测试回执 |
+| `executionCompat` | `true` | 修正少数已知的补丁格式和搜索表达式，仍经宿主授权 |
+| `metrics` | `false` | 提供按程序统计的 `infocus/metrics` 和逐请求的 `infocus/request` 事件 |
+| `sharedOutput` | `false` | 为其他兼容预设精简回执，需要同时开启 `outputDenoise` |
+| `sdkHints` | `false` | 配合 `compactTools` 试用另一套工具说明及结构化预览原文，使用原有分页指导 |
+| `batchGuidance` | `false` | 四个辅助工具都启用、`compactTools` 开启且 `sdkHints` 关闭时，试用固定的工具选择与合批指导 |
+
+插件详情页目前没有这些开关。完全退出 Desktop 后，编辑 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`，将需要的选项合并到已有条目的 `config`，保存并重启。若没有条目，可按下面的示例加入。
+
+```yaml
+- id: dsh-infocus
+  config:
+    compactTools: false
+```
+
+从早期开发版迁移时，请删除旧配置中的 `toolHints`、`runtimeInspect` 和 `fusedTools`。如果降级到 0.1.1，请移除该版本不支持的 `sharedOutput`、`sdkHints` 和 `batchGuidance`，即使值为 `false` 也应删除。
+
+### 跨预设回执
+
+开启 `sharedOutput` 后，仅对其他兼容预设中可核实的当次本地工具结果精简展示。保留原预设的系统提示和工具清单，不追加指导、自动补读或重试。`focus_ptc` 自行处理回执，不叠加该选项。[兼容范围与实测](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/benchmark-go-shared.md)
+
+### 用量统计
+
+开启 `metrics` 后，可订阅事件查看读取复用和模型用量。插件按轮区分首次与后续未缓存输入、缓存读写、输出和推理，以及工具调用、正常停止和其他请求。缺失值保留为空。统计不会写入文件或发送给模型。[事件字段与限制](https://github.com/HinataYoki/dsh-infocus/blob/main/docs/tool-reference.md#统计事件)
 
 ## 卸载
 

@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import { markChild } from './activity.js'
-import { grepExcerpt, prefix, spread, renderChange } from './presentation.js'
+import { classify, grepExcerpt, prefix, spread, renderChange } from './presentation.js'
+import { fileEvidence, uncertain } from './evidence.js'
+import { truncated } from './complete.js'
 
 export const name = 'infocus-code-tools'
 export const inject = ['tools']
@@ -57,7 +59,34 @@ function object(properties, required = Object.keys(properties)) {
   return { type: 'object', properties, required, additionalProperties: false }
 }
 
-function binding(tools, name, description, parameters, schema, run, render) {
+// Desktop can clone a result before rendering it. Bind the extra text to
+// the local execution, and require both the exact value and its plain host
+// rendering before showing it. The default SDK keeps its original shape.
+const displays = new WeakMap()
+
+function displayChange(exec, args, value, hidePreview, rows) {
+  let text
+  if (hidePreview && value.status === 'preview' && value.changes[0]?.before) {
+    text = renderChange(value, args)
+    for (const change of value.changes) delete change.before
+  } else if (rows) text = renderChange(value, args, rows)
+  if (text) {
+    const rendered = renderChange(value, args)
+    if (text !== rendered) displays.set(exec, { text, rendered, original: structuredClone(value) })
+  }
+  return value
+}
+
+export function originalLines(exec, result) {
+  const saved = displays.get(exec)
+  if (!saved) return
+  displays.delete(exec)
+  if (exec.host || exec.parent?.host || result.isError || !isDeepStrictEqual(result.value, saved.original) ||
+      !isDeepStrictEqual(result.content, [{ type: 'text', text: saved.rendered }])) return
+  return [{ type: 'text', text: saved.text }]
+}
+
+function binding(tools, name, description, parameters, schema, run, render, changeView) {
   tools.register({
     name, description, parameters, host: 'bound',
     isConcurrencySafe: () => name !== 'rename_identifier' && name !== 'replace_many',
@@ -82,7 +111,9 @@ function binding(tools, name, description, parameters, schema, run, render) {
       const call = hostCalls(tools, exec)
       // The PTC SDK is static. Resolve the implementation at first use,
       // inside the same authorized call, without an extra model request.
-      return import('./operations.js').then(operations => operations[run](args, call))
+      const display = changeView?.readback && args.apply ? {} : undefined
+      const result = import('./operations.js').then(operations => operations[run](args, call, display))
+      return changeView ? result.then(value => displayChange(exec, args, value, changeView.hidePreview, display?.rows)) : result
     },
   })
 }
@@ -103,11 +134,37 @@ function renderOutline({ path, totalLines, lines: entries }, budget) {
   return [header, ...rows].join('\n')
 }
 
-function renderContext({ total, windows, incomplete }, { pattern, before = 2, after = 2, max_matches = 6 }) {
+// An exact one-line lookup is often used to extract values. Pair the rows
+// by their verified line numbers, even where two search windows overlap.
+function adjacentRows(windows, count, path, include) {
+  const scope = JSON.stringify({ path: path ?? '.', include })
+  if (scope.length > 192) return
+  const files = new Set(windows.map(w => w.path)).size
+  const rows = ['grep ' + scope + '. All ' + count + ' returned hits checked in ' + files + ' matching files.']
+  for (const { path, start, hits, lines } of windows) {
+    if (/[\r\n\0\u2028\u2029]/.test(path) || lines.some(s => s.length > 1024 || /[\r\n\0\u2028\u2029]/.test(s))) return
+    rows.push(path)
+    for (const n of hits) {
+      const i = n - start
+      if (i < 0 || i >= lines.length || !i && n !== 1) return
+      rows.push('>' + n + ': ' + lines[i],
+        i ? '  prev ' + (n - 1) + ': ' + lines[i - 1] : '  prev: [start of file]',
+        i + 1 < lines.length ? '  next ' + (n + 1) + ': ' + lines[i + 1] : '  next: [end of file]')
+    }
+  }
+  const text = rows.join('\n')
+  if (Buffer.byteLength(text) <= 4096) return text
+}
+
+function renderContext({ total, windows, incomplete }, { pattern, path, include, before = 2, after = 2, max_matches = 6 }, enhanced) {
   const count = windows.reduce((n, window) => n + window.hits.length, 0)
   const header = `Selected ${count} of ${total} matches (> marks hits)`
   const adjusted = before !== Math.min(10, Math.max(0, before)) || after !== Math.min(10, Math.max(0, after)) ||
     max_matches !== Math.min(12, Math.max(1, max_matches))
+  if (enhanced && !adjusted && incomplete === undefined && count && count === total && before === 1 && after === 1) {
+    const exact = adjacentRows(windows, count, path, include)
+    if (exact) return exact
+  }
   const limits = adjusted ? '\n[InFocus: ranges clamped to 0–10 lines before/after and 1–12 matches]' : ''
   const footer = incomplete === undefined ? '' : `\n[Incomplete search] ${incomplete}`
   const sections = []
@@ -138,7 +195,7 @@ function renderContext({ total, windows, incomplete }, { pattern, before = 2, af
   return rows.join('\n') + footer
 }
 
-function renderBatch(files) {
+function renderBatch(files, outputDenoise) {
   const outline = files[0]?.outline
   const budget = 4000
   const suffix = ' [InFocus: preview omitted]'
@@ -175,7 +232,15 @@ function renderBatch(files) {
     const left = clipped.length - position
     const share = Math.floor(remaining / left)
     const text = outline ? renderOutline(files[row.index], share) : row.text
-    out[row.index] = Buffer.byteLength(text) <= share ? text
+    const file = files[row.index]
+    if (!outline && !file.outline && !uncertain(file) && outputDenoise && row.bytes > share &&
+        (file.offset ?? 1) === 1 && file.totalLines === file.lines.length &&
+        file.lines.every((line, i) => line.number === i + 1 && typeof line.text === 'string' && !line.truncated && !truncated(line))) {
+      const header = file.totalLines + ' lines · ' + file.path + '\n'
+      const evidence = fileEvidence(file.lines.map(line => line.text), share - Buffer.byteLength(header), false, classify)
+      if (evidence) out[row.index] = header + evidence
+    }
+    out[row.index] ??= Buffer.byteLength(text) <= share ? text
       : prefix(text, Math.max(1, share - Buffer.byteLength(suffix))) + suffix
     remaining -= share
   }
@@ -193,28 +258,30 @@ export function renameNote(search) {
     (search ? 'File/dir path with optional include glob or ' : '') + '1–32 paths.' + flow
 }
 
-export function apply(ctx, { search, patch = true }) {
+export function apply(ctx, { search, patch = true, outputDenoise = true, sdkHints = false }) {
   const bool = { type: 'boolean' }
   binding(ctx.tools, 'read_files', notes.read_files,
     object({ paths: array(string), outline: bool }, ['paths']),
     array(object({ path: string, totalLines: integer, outline: bool,
       lines: array(object({ number: integer, text: string })) })),
-    'readFiles', renderBatch)
+    'readFiles', value => renderBatch(value, outputDenoise))
   if (search) binding(ctx.tools, 'grep_context', notes.grep_context,
     object({ pattern: string, path: string, include: string, before: integer, after: integer, max_matches: integer }, ['pattern']),
     object({ total: integer, windows: array(object({ path: string, start: integer, hits: array(integer), lines: array(string) })), incomplete: string }, ['total', 'windows']),
-    'searchContext', renderContext)
+    'searchContext', (value, args) => renderContext(value, args, outputDenoise))
   if (!patch) return
   const options = { apply: bool, include_patch: bool, test: string }
+  const changeView = { hidePreview: !sdkHints, readback: outputDenoise }
   const result = object({ status: string, total: integer, checked: integer,
-    changes: array(object({ path: string, numbers: array(integer) })), input: string,
+    changes: array(object({ path: string, numbers: array(integer), ...(sdkHints ? { before: array(string) } : {}) },
+      ['path', 'numbers'])), input: string,
     remaining: integer, reused: bool, testResult: object({ exit: string, output: string }) },
     ['status', 'total', 'checked', 'changes'])
   binding(ctx.tools, 'rename_identifier', renameNote(search),
     object({ paths: array(string), ...(search ? { path: string, include: string } : {}), from: string, to: string,
       expected_count: integer, ...options }, search ? ['from', 'to'] : ['paths', 'from', 'to']),
-    result, 'rename', renderChange)
+    result, 'rename', renderChange, changeView)
   binding(ctx.tools, 'replace_many', notes.replace_many,
     object({ edits: array(object({ path: string, from: string, to: string, count: integer }, ['path', 'from', 'to'])), ...options }, ['edits']),
-    result, 'change', renderChange)
+    result, 'change', renderChange, changeView)
 }

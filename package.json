@@ -1,6 +1,6 @@
 {
   "name": "dsh-infocus",
-  "version": "0.1.1",
+  "version": "0.1.5",
   "license": "MIT",
   "description": "DeepSeek Harness PTC preset for AI coding agents with shared file reads, compact tool output, contextual search and verified multi-file edits.",
   "homepage": "https://github.com/HinataYoki/dsh-infocus#readme",

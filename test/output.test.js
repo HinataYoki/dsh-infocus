@@ -3,6 +3,7 @@ import test from 'node:test'
 import { inspect } from 'node:util'
 import { apply } from '../src/hooks.js'
 import { programBytes, ProgramOutput } from '../src/output.js'
+import { renderChange } from '../src/presentation.js'
 
 function setup() {
   let post
@@ -108,10 +109,31 @@ test('respect downstream policies, changed renderings, errors and media boundari
   assert.equal(await finish([raw]), accept)
 })
 
+function testSession() {
+  const events = []
+  const session = {
+    get seq() { return events.length },
+    surface: { nodes: [] },
+    async readEvents(start, end) { return events.slice(start, end) },
+    deriveEventMessage(event) { return event.data.message },
+    append(type, data, surfaceOp) {
+      if (surfaceOp) session.surface.nodes.push(events.length)
+      events.push({ type, data, seq: events.length, surfaceOp })
+    },
+    publish(content) {
+      session.append('tool/result', { message: { role: 'tool', content } }, 'append')
+      for (const type of ['step/end', 'step/start', 'assistant/message', 'tool/call', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch']) {
+        session.append(type)
+      }
+    },
+  }
+  return session
+}
+
 test('only consecutive published full previews in the same session can fold, and refresh on retry', async () => {
   let post
   apply({ on: (_, handler) => { post = handler } }, { outputDenoise: true })
-  const session = { events: [] }
+  const session = testSession()
   const agent = { session }
   const next = () => ({ kind: 'accept' })
   async function run(suffix = '') {
@@ -120,13 +142,13 @@ test('only consecutive published full previews in the same session can fold, and
     const content = [{ type: 'text', text }]
     await post({ name: 'grep', agent, parent: { token } }, { value: {}, content }, next)
     const result = await post({ name: 'run_code', token, agent }, { value: { logs: [text] }, content }, next)
-    session.events.push({type: 'tool/result', data: { message: { content: result.content ?? content } }})
+    session.publish(result.content ?? content)
     return result.content?.[0].text
   }
   assert.equal(await run(), undefined)
   assert.match(await run(), /identical/)
   assert.equal(await run(), undefined)
-  session.events.push({type: 'turn/end'})
+  session.append('turn/end')
   assert.equal(await run(), undefined)
   assert.equal(await run('changed'), undefined)
 })
@@ -135,13 +157,14 @@ test('cross-program reuse requires a whole preview, never a diagnostic or incomp
   let post
   apply({ on: (_, handler) => { post = handler } }, { outputDenoise: true })
   const text = 'evidence '.repeat(60)
-  async function run({ name = 'grep', previous = text, current = text, value = {} } = {}) {
+  async function run({ name = 'grep', previous = text, current = text, value = {}, change, args } = {}) {
     const token = Symbol()
-    const agent = { session: { events: [
-      { type: 'tool/result', data: { message: { content: [{ type: 'text', text: previous }] } } },
-    ] } }
+    const session = testSession()
+    const agent = { session }
+    session.publish([{ type: 'text', text: previous }])
+    change?.(session)
     const next = () => ({ kind: 'accept' })
-    await post({ name, agent, parent: { token } }, { value, content: [{ type: 'text', text }] }, next)
+    await post({ name, agent, arguments: args, parent: { token } }, { value, content: [{ type: 'text', text }] }, next)
     const result = await post({ name: 'run_code', token, agent },
       { value: { logs: [current] }, content: [{ type: 'text', text: current }] }, next)
     return result.content?.[0].text ?? current
@@ -151,12 +174,36 @@ test('cross-program reuse requires a whole preview, never a diagnostic or incomp
   assert.equal(await run({ current: 'Mismatch: ' + text }), 'Mismatch: ' + text)
   assert.equal(await run({ value: { incomplete: 'denied' } }), text)
   assert.equal(await run({ name: 'pwsh', value: { exitCode: 1 } }), text)
+  assert.equal(await run({ name: 'read', args: { limit: 1 }, value: { lines: [{}], offset: 1, totalLines: 1 } }), text)
+  // A sibling in the same step is already in the log, but no request has seen it.
+  assert.equal(await run({ previous: 'different', change: s => {
+    s.append('tool/result', { message: { content: [{ type: 'text', text }] } }, 'append')
+  } }), text)
+  for (const change of [
+    s => s.append('user/message'),
+    s => s.append('system/message', {}, { op: 'replace' }),
+    s => { s.surface.nodes.length = 0 },
+    s => { s.deriveEventMessage = () => null },
+    s => { s.deriveEventMessage = () => ({ isError: true, content: [{ type: 'text', text }] }) },
+    s => { s.deriveEventMessage = () => ({ content: [{ type: 'text', text: 'projected' }] }) },
+    s => { s.readEvents = async () => { throw new Error('unavailable') } },
+    s => {
+      const read = s.readEvents
+      s.readEvents = async (...args) => {
+        const events = await read(...args)
+        s.append('user/message')
+        return events
+      }
+    },
+    s => { for (let i = 0; i < 8; i++) s.publish([{ type: 'text', text: 'other' }]) },
+    s => { for (let i = 0; i < 128; i++) s.append('tool/call') },
+  ]) assert.equal(await run({ change }), text)
 })
 
 test('a large unchanged preview is reused across programs only while it remains in this turn', async () => {
   let post
   apply({ on: (_, handler) => { post = handler } }, { outputDenoise: true })
-  const session = { events: [] }
+  const session = testSession()
   const agent = { session }
   const next = () => ({ kind: 'accept' })
   const lines = Array.from({ length: 300 }, (_, i) => `row ${i + 1} ` + 'x'.repeat(32))
@@ -172,7 +219,7 @@ test('a large unchanged preview is reused across programs only while it remains 
     const content = [{ type: 'text', text: original }]
     const result = await post({ name: 'run_code', token, agent }, { value: { logs: [original] }, content }, next)
     const text = (result.content ?? content)[0].text
-    session.events.push({ type: 'tool/result', data: { message: { content: result.content ?? content } } })
+    session.publish(result.content ?? content)
     return text
   }
   const first = await run()
@@ -182,12 +229,52 @@ test('a large unchanged preview is reused across programs only while it remains 
   assert.match(repeated, /identical to an earlier preview in this turn/)
   assert.ok(Buffer.byteLength(repeated) < 256)
   assert.deepEqual(value.lines, lines)
-  session.events.push({ type: 'turn/end' })
+  assert.equal(await run(), first)
+  session.append('turn/end')
   assert.match(await run(), /<path>src\/large\.js<\/path>/)
-  session.events.push({ type: 'compaction/summary', data: {} })
+  session.append('compaction/summary')
   assert.match(await run(), /<path>src\/large\.js<\/path>/)
-  session.events.push({ type: 'context/pruned' })
+  session.append('context/pruned')
   assert.match(await run(), /<path>src\/large\.js<\/path>/)
+})
+
+test('failed checks survive other logs, truncation and program errors without replacing host blocks', async () => {
+  for (const outputDenoise of [false, true]) {
+    for (const status of ['test_failed', 'test_error']) {
+      let post
+      apply({ on: (_, handler) => { post = handler } }, { outputDenoise })
+      const accept = () => ({ kind: 'accept' })
+      const value = { status, checked: 1, changes: [{ path: 'x', numbers: [1] }], total: 1,
+        testResult: { exit: '1', output: 'failed check' } }
+      const args = { test: 'check' }
+      const rendered = renderChange(value, args)
+      const child = { value, content: [{ type: 'text', text: rendered }] }
+      const warning = { type: 'text', text: 'host warning' }
+      async function run(logs, { count = 1, truncated = false, error = false, decision = accept } = {}) {
+        const parent = { name: 'run_code', token: Symbol() }
+        for (let i = 0; i < count; i++) {
+          await post({ name: 'rename_identifier', parent, arguments: args }, child, accept)
+        }
+        const content = [{ type: 'text', text: logs.join('') }, warning]
+        const result = await post(parent, { content, isError: error,
+          value: error ? undefined : { logs, outputTruncated: truncated } }, decision)
+        const shown = result.content ?? content
+        assert.equal(shown.at(-1), warning)
+        return shown.map(block => block.text).join('')
+      }
+      for (const options of [{}, { truncated: true }, { error: true }]) {
+        const text = await run(['unrelated\n'], options)
+        assert.match(text, new RegExp(status + ' .*exit 1'))
+        assert.match(text, /failed check[\s\S]*Changed: x[\s\S]*unrelated/)
+      }
+      for (const text of [rendered, JSON.stringify(value), JSON.stringify(value, null, 2)]) {
+        assert.equal(await run([text + '\n', 'end']), text + '\nendhost warning')
+      }
+      assert.equal((await run([rendered + '\n'], { count: 2 })).split(status).length, 3)
+      assert.match(await run(['other'], { count: 10 }), /2 additional tests/)
+      assert.equal(await run(['hidden'], { decision: () => ({ kind: 'blocked' }) }), 'hiddenhost warning')
+    }
+  }
 })
 
 test('compact whole grep arrays without altering inspected data or selected rows', async () => {
@@ -281,6 +368,72 @@ test('recognize complete labeled file echoes but preserve transformations, parti
   assert.equal(await echo('read_files',args,[extra]),extra)
   assert.match(folded,/line 399 +\ntotal 400/)
   assert.equal(await echo('read',{lines:lines.map((text,i)=>({text,number:i+1})),offset:1,totalLines:400,path:'src/a.js'},[labeled],{limit:400}),labeled)
+})
+
+test('uppercase file labels require the actual basename and complete unmodified rows', async () => {
+  const lines = Array.from({length: 600}, (_, i) => ({number:i+1, text:'row,'+i+',中文 value'}))
+  const file = {path:'C:\\work dir\\inputs\\sales.csv', offset:1, totalLines:lines.length, lines}
+  const log = 'SALES\n'+lines.map(l=>l.text).join('\n')+'\n'
+  const result = await echo('read', file, [log, 'calculated answer=52\n'])
+  assert.match(result, /^SALES\nrow,0,[\s\S]*file echo omitted[\s\S]*row,599,中文 value\ncalculated answer=52\n$/)
+  for (const value of [log.replace('SALES','TOTAL'), log.replace('row,44,','new,'), log+'total: 2\n']) {
+    assert.equal(await echo('read',file,[value]), value)
+  }
+  assert.equal(await echo('read', file, [log], {offset:1}), log)
+})
+
+test('counted numbered echoes retain real totals, diagnostic rows and unusual progress records', async () => {
+  const lines = Array.from({length: 520}, (_, i) => ({number:i+1, text:'INFO worker seq='+i+' heartbeat OK'}))
+  lines[151].text = 'WARN worker retry'
+  lines[182].text = 'ERROR lost response'
+  lines[264].text = 'INFO configuration changed port=444'
+  lines[315].text = 'NOTICE check data'
+  const file = {path:'run.log', offset:1, totalLines:lines.length, lines}
+  const log = '520 '+lines.map(l=>l.number+': '+l.text).join('\n')+'\n'
+  const result = await echo('read', file, [log])
+  assert.ok(result.startsWith('520 1: INFO'))
+  assert.ok(Buffer.byteLength(result)<=4096)
+  assert.ok(result.endsWith('520: '+lines[519].text+'\n'))
+  for (const i of [151,182,264,315]) assert.ok(result.includes((i+1)+': '+lines[i].text))
+  for (const value of [log.replace(/^520 /,'521 '), log.replace('233: ','232: '), log+'answer=1\n']) {
+    assert.equal(await echo('read', file, [value]), value)
+  }
+  assert.equal(await echo('read', file, [log], {limit:520}), log)
+})
+
+test('single and combined titled file outputs share one budget without clipping headings or computed logs', async () => {
+  const files = Array.from({length:12}, (_, i) => ({
+    path:'C:\\folder a\\unit-'+i+'.js', outline:false,
+    lines:Array.from({length:i===3?2:100}, (_, j)=>({number:j+1,text:'source data '+i+' '+j+' 📁 等等'})),
+  }))
+  for (const joined of [false,true]) {
+    const sections = files.map(f => {
+      const title = joined ? '===== '+f.path+' ('+f.lines.length+' lines) =====' : '=== '+f.path+' ==='
+      return title+'\n'+f.lines.map(l=>l.number+(joined?'\t':': ')+l.text).join('\n')
+    })
+    const logs = joined ? [sections.join(' ')+'\n'] : sections.map(s=>s+'\n')
+    const result = await echo('read_files',files,['test failed\n',...logs,'sum=578\n'])
+    assert.ok(Buffer.byteLength(result)<=programBytes)
+    assert.ok(result.isWellFormed())
+    assert.ok(result.startsWith('test failed\n'))
+    assert.ok(result.endsWith('sum=578\n'))
+    assert.equal(result.match(/numbered file omitted/g)?.length,11)
+    for (const section of sections) {
+      const rows = section.split('\n')
+      assert.ok(result.includes(rows.slice(0,2).join('\n')))
+      assert.ok(result.includes(rows.at(-1)))
+    }
+    const text = logs[0]
+    for (const edited of [text.replace('unit-0.js','other.js'), text.replace('source data 0 23','total 23'),
+      text+'answer=10\n', text.replace('18'+(joined?'\t':': '),'20: ')]) {
+      assert.equal(await echo('read_files',files,[edited]),edited)
+    }
+    if (joined) {
+      const badCount = text.replace('100 lines','101 lines')
+      assert.equal(await echo('read_files', files, [badCount]),badCount)
+    }
+    assert.equal(await echo('read_files',[{...files[0],outline:true},...files.slice(1)],[text]),text)
+  }
 })
 
 test('successful write snapshots preserve the entire changed span, line endings and metadata', async () => {
@@ -380,8 +533,8 @@ test('fold only verified success runs, preserving diagnostics, totals, stderr an
   const log = text+'\n'
   for(const name of ['bash','pwsh']) {
     const output = await echo(name,result,[log])
-    assert.equal(output.match(/38 passing tests omitted/g).length,2)
-    assert.ok(output.includes(detail) && output.endsWith('# final value 28\r\n\n'))
+    assert.equal(output.match(/38 ok rows omitted/g).length,2)
+    assert.ok(output.includes(detail) && output.endsWith('# final value 28\r\n[exit code: 0] [stderr empty]\n'))
     for (const override of [{exitCode:1},{signal:'SIGTERM'},{stderr:{text:'error'}},{stdout:{text,truncated:true}},{stdout:{text,spillPath:'file'}}]) {
       assert.equal(await echo(name,{...result,...override},[log]),log)
     }
@@ -397,4 +550,118 @@ test('output truncation has priority even for recognized repeated content', () =
   output.remember({ name:'grep' },{ value:{matches:[]},content:[] },content)
   const blocks = [{type:'text',text:text+text},{type:'text',text:'warning'}]
   assert.equal(output.compact({value:{logs:[text,text],outputTruncated:true},content:blocks}),blocks)
+})
+
+test('focus_ptc recognizes exact command objects and rejects conflicting failures and altered fields', async () => {
+  const stdout = Array.from({ length: 60 }, (_, i) => 'PASS example ' + i + '\n').join('')
+  const result = { exitCode: 0, kind: 'foreground', stdout: { text: stdout }, stderr: { text: '' }, signal: null }
+  const view = { exitCode: 0, stdout, stderr: '' }
+  const log = inspect(view, { maxStringLength: null }) + '\n'
+  const json = JSON.stringify(result) + '\n'
+  const changed = JSON.stringify({ ...view, status: 'computed' }) + '\n'
+  const output = await echo('pwsh', result, [log, json, changed])
+  assert.equal(output.match(/58 PASS rows omitted/g)?.length, 2)
+  assert.ok(output.endsWith(changed))
+  const mixed = new ProgramOutput()
+  const content = [{ type: 'text', text: stdout }]
+  for (const exitCode of [0, 1]) mixed.remember({ name: 'pwsh' }, { value: { ...result, exitCode }, content }, content)
+  const full = [{ type: 'text', text: log + json }]
+  assert.equal(mixed.compact({ content: full, value: { logs: [log, json] } }), full)
+})
+
+test('exit receipts stay local and honor the host projection', async () => {
+  let post
+  apply({ on: (_, handler) => { post = handler } }, { outputDenoise: true })
+  const token = Symbol()
+  const value = { kind: 'foreground', exitCode: 0, signal: null, timedOut: false, aborted: false,
+    stdout: { text: 'ready', truncated: false }, stderr: { text: '', truncated: false } }
+  const content = [{ type: 'text', text: 'ready' }]
+  const accept = { kind: 'accept' }
+  const call = (extra = {}, decision = accept) =>
+    post({ name: 'pwsh', arguments: {}, parent: { token }, ...extra }, { content, value }, () => decision)
+  assert.equal((await call()).content[0].text, 'ready\n[exit code: 0]')
+  assert.equal(await call({ host: 'remote' }), accept)
+  assert.equal(await call({ parent: { host: 'remote', token } }), accept)
+  for (const decision of [{ kind: 'deny' }, { kind: 'accept', content }, { kind: 'accept', value }]) {
+    assert.equal(await call({}, decision), decision)
+  }
+  assert.equal(content[0].text, 'ready')
+  assert.equal(value.stdout.text, 'ready')
+})
+
+async function inspectNeighborPages(option = '') {
+  let post, cwd = '/work'
+  const session = testSession()
+  const agent = { session }
+  const ctx = { on: (_, handler) => { post = handler }, get: () => ({ get: () => cwd }) }
+  apply(ctx, { outputDenoise: option !== 'off' })
+  const next = () => ({ kind: 'accept' })
+  const block = text => [{ type: 'text', text, category: 'output' }]
+  const outer = async (token, logs, owner = agent) => {
+    const raw = { value: { logs }, content: block(logs.join('')) }
+    const copy = structuredClone(raw)
+    const result = await post({ name: 'run_code', token, agent: owner }, raw, next)
+    assert.deepEqual(copy, raw)
+    return result.content ?? raw.content
+  }
+  const path = 'lib/data.txt'
+  const regular = ['old', '  first', 'mark A', 'shared', 'mark B', '  last', 'extra']
+  const hits = [4, 6].map(lineNumber => ({ path, lineNumber, line: regular[lineNumber - 2] }))
+  const search = 'Found 2 matches\n\n' + path + '\nLine 4: mark A\nLine 6: mark B'
+  const value = { matches: hits, ...(option === 'partial' ? { incomplete: 'more' } : {}) }
+  const first = { token: Symbol() }
+  const call = { name: 'grep', parent: first, agent, arguments: { pattern: 'mark' } }
+  if (option === 'subdir') call.arguments.path = 'elsewhere'
+  const content = block(option === 'altered' ? search + ' suffix' : search)
+  const result = { value, content }
+  await post(call, result, option === 'filtered' ? () => ({ ...next(), content }) : next)
+  if (option === 'duplicate') await post(call, result, next)
+  const published = await outer(first.token, [content[0].text + '\n'])
+  if (option !== 'missing') session.publish(option === 'projected' ? block('other') : published)
+  if (option === 'replaced') session.surface.nodes.length = 0
+  if (option === 'another') session.publish(block('different program'))
+  if (option === 'compact') session.append('session/compact')
+  if (option === 'turn') session.append('turn/end')
+  if (option === 'workspace') cwd = '/other'
+  const parent = { token: Symbol() }
+  if (option === 'command') await post({ agent, name: 'pwsh', parent }, { value: {}, content: block('') }, next)
+  if (option === 'changed') regular[2] = 'mark newer'
+  if (option === 'subset') regular.length = 4
+  const lines = regular.map((text, i) => ({ number: i + 2, text }))
+  const end = lines.at(-1).number
+  const file = { path: cwd + '/' + path, offset: 2, lines, totalLines: 12 }
+  if (option === 'alias') file.path = '/other/' + path
+  if (option === 'clipped') lines[2].truncated = true
+  const page = '<path>' + file.path + '</path>\n<type>file</type>\n<content>\n' +
+    lines.map(l => l.number + ': ' + l.text).join('\n') +
+    '\n\n(Showing lines 2-' + end + ' of 12. Use offset=' + (end + 1) + ' to continue.)\n</content>'
+  const owner = option === 'agent' ? { session } : agent
+  const exec = { name: 'read', parent, agent: owner, arguments: { file_path: path, offset: 2, limit: lines.length } }
+  if (option === 'remote') exec.host = 'elsewhere'
+  const read = { value: file, content: block(option === 'footer' ? page + ' edited' : page) }
+  const original = structuredClone(read)
+  await post(exec, read, next)
+  const raw = read.content[0].text + (option === 'projection' ? ' custom' : '') + '\n'
+  const logs = [raw]
+  if (option === 'repeated') logs.push(raw)
+  const view = await outer(parent.token, logs, owner)
+  assert.deepEqual(read, original)
+  assert.equal(view[0].category, 'output')
+  return { shown: view[0].text, raw: logs.join('') }
+}
+
+test('mark overlapping neighbors using only current complete pages and a visible preceding search', async () => {
+  const { shown, raw } = await inspectNeighborPages()
+  assert.ok(shown.includes('2: old\n[prev of 4] 3:   first\n[grep hit] 4: mark A\n'))
+  assert.ok(shown.includes('[next of 4, prev of 6] 5: shared\n[grep hit] 6: mark B\n[next of 6] 7:   last\n8: extra'))
+  assert.equal(shown.replace(/^\[.*?\] /gm, ''), raw)
+})
+
+test('never mark incomplete, changed, unbound or stale neighbors, even in a repeated rendering', async () => {
+  for (const option of ['off','partial','subdir','altered','filtered','duplicate','missing','projected','replaced',
+    'another','compact','turn','workspace','command','changed','subset','alias','clipped','agent','remote','footer',
+    'projection','repeated']) {
+    const { shown, raw } = await inspectNeighborPages(option)
+    assert.equal(shown, raw, option)
+  }
 })

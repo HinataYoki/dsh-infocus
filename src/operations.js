@@ -1,6 +1,6 @@
 import { prepare, executeChange } from './workflow.js'
 import { truncated } from './complete.js'
-import { anchor } from './presentation.js'
+import { anchor, prefix } from './presentation.js'
 
 const method = /^\s*(?:(?:public|private|protected|static|async|override|get|set)\s+)*(?!(?:if|for|while|switch|catch|with|return)\b)[#\w$]+\s*\([^;{}]*\)\s*(?::\s*[^={;]+)?\s*\{/
 const arrow = /^\s*(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s+)?(?:function\b|(?:\([^)]*\)|[\w$]+)\s*=>)/
@@ -138,17 +138,17 @@ async function prepareRename({ paths, path, include, from, to, expected_count },
   return prepared
 }
 
-export async function rename(args, call) {
+export async function rename(args, call, display) {
   return executeChange('Rename', args, await prepareRename(args, call), call, batchRead, files => {
     let remaining = 0
     for (const file of files) for (const line of file.lines) {
       for (const [word] of line.matchAll(words)) if (word === args.from) remaining++
     }
     return { remaining }
-  })
+  }, display)
 }
 
-export async function change(args, call) {
+export async function change(args, call, display) {
   const { edits } = args
   for (const edit of edits) {
     if (!edit || Object.keys(edit).some(k => !['path', 'from', 'to', 'count'].includes(k)) ||
@@ -158,18 +158,25 @@ export async function change(args, call) {
       throw new Error('Invalid single-line edit.')
     }
   }
-  const groups = Map.groupBy(edits, edit => edit.path)
+  // Track the request index rather than object identity. A caller can use
+  // the same edit object more than once in an ordered sequence.
+  const ordered = edits.map((edit, index) => ({ edit, index, left: edit.count ?? 1 }))
+  const groups = Map.groupBy(ordered, item => item.edit.path)
   const paths = [...groups.keys()]
   const { files } = await batchRead({ paths }, call)
   const rules = edits.map(e => [e.path, e.from, e.to, e.count ?? 1])
-  const remaining = new Map(edits.map(e => [e, e.count ?? 1]))
+  function mismatch({ edit, index, left }) {
+    const expected = edit.count ?? 1
+    const found = left < 0 ? 'at least ' + (expected + 1) : expected - left
+    const reason = left < 0 ? 'Too many' : 'Too few'
+    return new Error(`${reason} matches for edit ${index + 1} in ${prefix(edit.path, 300)}. Expected ${expected}, found ${found}. No files changed.`)
+  }
   let budget = 512 * 1024
   const prepared = prepare(call.agent, files, ['change', rules], (line, index, count) => {
-    for (const edit of groups.get(paths[index])) {
+    for (const item of groups.get(paths[index])) {
+      const { edit } = item
       line = line.replaceAll(edit.from, () => {
-        const left = remaining.get(edit) - 1
-        if (left < 0) throw new Error('Too many matches in ' + edit.path)
-        remaining.set(edit, left)
+        if (--item.left < 0) throw mismatch(item)
         budget -= Buffer.byteLength(edit.to)
         if (budget < 0) throw new Error('Replacement too large.')
         count()
@@ -178,8 +185,9 @@ export async function change(args, call) {
     }
     return line
   }, plan => {
-    if ([...remaining.values()].some(Boolean)) throw new Error('Too few matches. No files changed.')
+    const missing = ordered.find(item => item.left)
+    if (missing) throw mismatch(missing)
     if (!plan.changes.length) throw new Error('Edits cancel out. No files changed.')
   })
-  return executeChange('Change', args, prepared, call, batchRead)
+  return executeChange('Change', args, prepared, call, batchRead, undefined, display)
 }

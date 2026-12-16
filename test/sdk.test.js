@@ -18,9 +18,9 @@ const sdk = Object.freeze({ name: 'tools:sdk', order: 100, text, interpolate: fa
 const section = { name: 'extension', text: 'Preserve this section.' }
 const original = { sections: Object.freeze([sdk, section]), contexts: [], variables: {} }
 
-function fixture() {
+function fixture(config) {
   const handlers = []
-  apply({ on(name, fn) { handlers.push([name, fn]) } })
+  apply({ on(name, fn) { handlers.push([name, fn]) } }, config)
   assert.deepEqual(handlers.map(([name]) => name), ['system-prompt/assemble'])
   return (assembly = original, name = 'run_code') => {
     const toolStep = {
@@ -31,13 +31,21 @@ function fixture() {
   }
 }
 
-test('only the reviewed method summary changes, once, without consulting an agent', async () => {
+test('only reviewed prose changes, once, without consulting an agent', async () => {
   const render = fixture()
   const result = await render()
   const compact = result.sections[0].text
   assert.ok(compact.length < text.length)
   assert.match(compact, /Plan one todo per step/)
-  assert.equal(compact.slice(compact.indexOf('\n  todo_write:')), text.slice(text.indexOf('\n  todo_write:')))
+  assert.match(compact, /The COMPLETE task list, replacing any previous list/)
+  assert.match(compact, /What the task is — a short imperative line\./)
+  const renderHints = fixture({ sdkHints: true })
+  const hints = await renderHints()
+  assert.match(hints.sections[0].text, /Short imperative\./)
+  assert.equal(await renderHints(hints), hints)
+  const signature = value => value.replace(/^ +\/\*\* .* \*\/\n/gm, '')
+  assert.equal(signature(compact), signature(text))
+  assert.ok(compact.includes(other))
   assert.deepEqual(result, { ...original, sections: [{ ...sdk, text: compact }, section] })
   assert.equal(result.sections[1], section)
   assert.equal(result.contexts, original.contexts)
@@ -50,10 +58,13 @@ test('use the downstream SDK and leave unrecognized, edited or inactive declarat
   const render = fixture()
   for (const override of [
     { text: 'unknown' }, { text: text + text }, { text: text.replace('COMPLETE', 'updated') },
+    { text: text.replace('imperative line.', 'imperative line. Extra policy.') },
+    { text: text.replace('content: string;', 'content: number;') },
     { text: text.replace('todo_write:', 'another_tool:') }, { retire: true }, { complete: true }, { interpolate: true },
   ]) {
     const assembly = { sections: [{ ...sdk, ...override }] }
     assert.equal(await render(assembly), assembly)
+    assert.equal(await fixture({ sdkHints: true })(assembly), assembly)
   }
   const empty = { sections: [] }
   assert.equal(await render(empty), empty)
@@ -98,4 +109,44 @@ test('identical large generated returns share a type without changing fields or 
   assert.equal(await render(result), result)
   const commented = input.replaceAll('id: string;', '/** custom */ id: string;')
   assert.ok(!(await render(make(commented))).sections[0].text.includes('ToolOutputMap['))
+})
+
+test('the choice guide is a fixed suffix gated on the four local helpers, leaving SDK and user sections alone', async () => {
+  const { batchGuidance, guidance } = await import('../src/guidance.js')
+  const { notes, renameNote } = await import('../src/code-tools.js')
+  const helperNotes = { ...notes, rename_identifier: renameNote(true) }
+  const make = (helpers = helperNotes, override = {}) => {
+    const args = Object.entries(helpers).map(([name,note]) =>
+      '  /** ' + note + ' */\n  ' + name + ': {\n    path: string;\n  };').join('\n')
+    const returns = Object.keys(helpers).map(name => '  ' + name + ': {\n    count: number;\n  };').join('\n')
+    const text = 'interface ToolArgsMap {\n' + args + '\n}\n\ninterface ToolOutputMap {\n' + returns + '\n}'
+    const tail = { name:'infocus:guidance', interpolate:false, text:guidance, ...override }
+    return { sections:[{ ...sdk, text }, section, tail] }
+  }
+  const render = fixture({ batchGuidance: true })
+  const assembly = make()
+  const original = structuredClone(assembly)
+  assert.equal((await fixture()(assembly)).sections.at(-1).text, guidance)
+  assert.equal((await fixture({ batchGuidance:true, sdkHints:true })(assembly)).sections.at(-1).text, guidance)
+  const guided = await render(assembly)
+  assert.deepEqual(assembly,original)
+  assert.equal(guided.sections[1],section)
+  assert.equal(guided.sections.at(-1).text, batchGuidance)
+  assert.deepEqual(await render(guided), guided)
+  assert.ok(Buffer.byteLength(batchGuidance) <= 768)
+  for (const name of Object.keys(helperNotes)) assert.ok(batchGuidance.includes(name))
+  assert.match(batchGuidance, /authorized.*apply:true.*test/)
+  assert.doesNotMatch(batchGuidance, /deepseek|glm|\d+\s*(?:turns?|attempts?|requests?)|\.mjs|\.cjs|\.log/i)
+  assert.equal((await fixture({ sdkHints:true })(assembly)).sections.at(-1).text, guidance)
+  assert.equal(await render(assembly, 'read'),assembly)
+  for (const name of Object.keys(helperNotes)) {
+    const subset = { ...helperNotes }
+    delete subset[name]
+    assert.equal((await render(make(subset))).sections.at(-1).text, guidance)
+    assert.equal((await render(make({ ...helperNotes, [name]:'External' }))).sections.at(-1).text, guidance)
+  }
+  for (const override of [{ retire:true }, { complete:true }, { text:'User settings' }, { interpolate:true }]) {
+    const assembly = make(helperNotes, override)
+    assert.equal((await render(assembly)).sections.at(-1), assembly.sections.at(-1))
+  }
 })

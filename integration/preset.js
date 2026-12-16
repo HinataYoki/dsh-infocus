@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
-import { guidance } from '../src/guidance.js'
+import { batchGuidance, guidance } from '../src/guidance.js'
+import { verifyLoop } from './loop.js'
+import { verifyShared } from './shared.js'
 
 function meteredFiles(files) {
   let counters
@@ -50,7 +52,7 @@ function meteredFiles(files) {
   }
 }
 
-async function boot(ctx, load, workspace, pluginUrl, config) {
+async function boot(ctx, load, workspace, pluginUrl, config, standardOnly = false) {
   ctx.provide('agents', {})
   ctx.provide('sessionProjections', {
     async register(definition) {
@@ -67,7 +69,7 @@ async function boot(ctx, load, workspace, pluginUrl, config) {
     ['dsh-sandbox-policy', { mode: 'workspace-write', workspaceRoot: workspace }],
     ['dsh-fs-sandbox'], ['dsh-working-directory'], ['dsh-fs-observation-policy'],
     ['dsh-subprocess-local'], ['dsh-sandbox-local'], ['dsh-shell-env'], ['dsh-pwsh-sandbox'],
-    ['dsh-agent-preset-registry', { default: 'ptc' }],
+    ['dsh-agent-preset-registry', { default: standardOnly ? 'standard' : 'ptc' }],
   ]) {
     const service = await load(name)
     const owner = name === 'dsh-fs-sandbox' ? ctx.isolate('fs') : ctx
@@ -84,18 +86,29 @@ async function boot(ctx, load, workspace, pluginUrl, config) {
       { id: 'tool-pwsh', name: '@deepseek-ai/dsh-tool-pwsh' },
       { id: 'tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: true } },
       { id: 'tool-search', name: '@deepseek-ai/dsh-tool-fs-search', config: { sampleOverCapGlobResults: false } },
-      { id: 'registry', name: `@deepseek-ai/dsh-tool-registry-${registry}` },
+      ...(standardOnly ? [] : [id === 'other-program'
+        ? { id: 'presentation', name: '@deepseek-ai/dsh-agent-tool-presentation', config: { mode: registry } }
+        : { id: 'registry', name: `@deepseek-ai/dsh-tool-registry-${registry}` }]),
     ]
     return { id: `preset-${id}`, name: '@deepseek-ai/dsh-agent-preset', config: { id, plugins } }
   }
-  await ctx.loader.root.update([
+  const base = standardOnly ? [
+    { id: 'global-native', name: '@deepseek-ai/dsh-tool-registry-native' }, preset('standard', 'native'),
+  ] : [
     { id: 'ptc-runtime', name: '@deepseek-ai/dsh-ptc-runtime-node' },
-    preset('ptc', 'ptc'), preset('standard', 'native'), { id: 'dsh-infocus', name: pluginUrl, config },
-  ])
-  await ctx.loader.await()
-  assert.equal(ctx.agentPresets.defaultId, 'ptc')
-  for (const id of ['standard', 'ptc', 'focus_ptc']) assert.deepEqual(await ctx.agentPresets.resolve(id), { id })
-  return meter
+    preset('ptc', 'ptc'), preset('standard', 'native'),
+    ...(config?.sharedOutput ? [preset('other-native', 'native'), preset('other-program', 'ptc')] : []),
+  ]
+  const configure = async options => {
+    await ctx.loader.root.update(structuredClone(options === null ? base :
+      [...base, { id: 'dsh-infocus', name: pluginUrl, config: options }]))
+    await ctx.loader.await()
+  }
+  await configure(config)
+  assert.equal(ctx.agentPresets.defaultId, standardOnly ? 'standard' : 'ptc')
+  const ids = standardOnly ? ['standard'] : ['standard', 'ptc', 'focus_ptc']
+  for (const id of ids) assert.deepEqual(await ctx.agentPresets.resolve(id), { id })
+  return { ...meter, configure }
 }
 
 async function verify(ctx, load, workspace, meter, config) {
@@ -142,7 +155,10 @@ async function verify(ctx, load, workspace, meter, config) {
         scope === official ? [] : ['infocus:guidance'])
       const guidanceSections = sections.filter(section => section.name === 'infocus:guidance' && section.text.trim())
       assert.equal(guidanceSections.length, scope !== official ? 1 : 0)
-      if (guidanceSections.length) assert.equal(guidanceSections[0].text, guidance)
+      if (guidanceSections.length) {
+        const batch = config?.batchGuidance && config.compactTools !== false && config.codeTools !== false && !config.sdkHints
+        assert.equal(guidanceSections[0].text, batch ? batchGuidance : guidance)
+      }
       if (turn === 0) previousPrompts.set(scope, prompt)
       else assert.deepEqual(prompt, previousPrompts.get(scope))
       if (scope === parent) parentPrompt = prompt
@@ -157,6 +173,7 @@ async function verify(ctx, load, workspace, meter, config) {
       baseline ??= common
       const compact = scope !== official && config?.compactTools !== false
       assert.equal(sdk.includes('replace_many: ToolOutputMap["rename_identifier"]'), compact && config?.codeTools !== false)
+      assert.equal(sdk.includes('before?: string[]'), compact && config?.sdkHints === true && config?.codeTools !== false)
       assert.doesNotMatch(sdk, /For (?:multiple files or outlines|surrounding lines|identifier text|counted literals) see /)
       assert.equal(sdk.includes('Record and update a task list'), !compact)
       assert.ok(sdk.includes('The COMPLETE task list'))
@@ -169,9 +186,20 @@ async function verify(ctx, load, workspace, meter, config) {
         }))
         const expanded = output.replace(/^  (\w+): ToolOutputMap\["(\w+)"\];$/gm,
           (_, name, source) => `  ${name}: ${fields.get(source)}`)
-        return [key, args.replace(/^  \/\*\* .* \*\/\n/gm, '') + 'interface ToolOutputMap {' + expanded]
+        return [key, args.replace(/^ +\/\*\* .* \*\/\n/gm, '') + 'interface ToolOutputMap {' + expanded]
       })
-      if (compact) assert.deepEqual(withoutNotes(common), withoutNotes(baseline))
+      if (compact) {
+        const experimental = config?.sdkHints === true
+        for (const note of ['One UTF-8 file or line range.', 'Check incomplete before concluding absence.',
+          'Narrowest wider mode, one user-approved retry of the exact operation.', 'Use known paths directly.']) {
+          assert.equal(sdk.includes(note), experimental, note)
+        }
+        assert.equal(sdk.includes('For an authorized exact change,'), experimental && config?.codeTools !== false)
+        if (sdk.includes('  list_agents: Record<')) {
+          assert.ok(sdk.includes(experimental ? 'Inspect the reachable tree' : 'List the reachable agent tree'))
+        }
+        assert.deepEqual(withoutNotes(common), withoutNotes(baseline))
+      }
       else assert.deepEqual(common, baseline)
     }
   }
@@ -201,6 +229,9 @@ async function verify(ctx, load, workspace, meter, config) {
     return text
   }
 
+  const short = await run(parent, "const c=await tools.pwsh({description:'Print a short result',command:'Write-Output 42'});inspect(c);inspect('raw',c.kind,c.exitCode,c.stdout.text.trim())")
+  assert.match(short, /raw foreground 0 42/)
+  assert.equal(short.includes('[exit code: 0]'), config?.outputDenoise !== false)
   const rows = Array.from({ length: 500 }, (_, index) => `record-${index + 1} ${'details '.repeat(4)}end`)
   await writeFile(join(workspace, 'long.txt'), rows.join('\n'))
   if (config?.metrics) {
@@ -244,7 +275,9 @@ async function verify(ctx, load, workspace, meter, config) {
     await mkdir(join(workspace, folderName), { recursive: true })
     for (const path of renameFiles) await writeFile(join(workspace, folderName, path), 'const active = activeLegacy()\n')
     const change = "inspect(await tools.rename_identifier({path:'rename-scope',from:'active',to:'current',apply:true,expected_count:2}))"
-    assert.match(await run(parent, "inspect(await tools.rename_identifier({paths:['rename-scope'],from:'active',to:'current'}))"), /Preview only/)
+    const scope = await run(parent, "inspect(await tools.rename_identifier({paths:['rename-scope'],from:'active',to:'current'}))")
+    assert.match(scope, /Preview only[\s\S]*Original lines:/)
+    assert.equal(scope.match(/1: const active = activeLegacy\(\)/g)?.length, 2)
     await run(locked, change, /read-only|denied|sandbox|permission/i)
     const denyPatch = ctx.tools.guard(exec => exec.name === 'apply_patch' ? 'nested patch denied' : undefined)
     try {
@@ -253,15 +286,35 @@ async function verify(ctx, load, workspace, meter, config) {
       denyPatch()
     }
     for (const path of renameFiles) assert.equal(await readFile(join(workspace, folderName, path), 'utf8'), 'const active = activeLegacy()\n')
-    assert.match(await run(parent, change), /Text verified in 2 candidate files/)
+    const renamed = await run(parent, change)
+    assert.match(renamed, /Text verified in 2 candidate files/)
+    assert.equal(renamed.match(/1: const current = activeLegacy\(\)/g)?.length ?? 0, config?.outputDenoise === false ? 0 : 2)
     for (const path of renameFiles) assert.equal(await readFile(join(workspace, folderName, path), 'utf8'), 'const current = activeLegacy()\n')
     const literal = "const edits=[{path:'rename-scope/first.js',from:'activeLegacy()',to:'42'}];"
-    assert.match(await run(parent, literal + "inspect(await tools.replace_many({edits}))"), /Preview only/)
-    assert.match(await run(parent, literal + "inspect(await tools.replace_many({edits,apply:true,test:'Write-Output 42'}))"), /Reused plan[\s\S]*passed .*exit 0/)
+    await run(parent, literal + "edits[0].count=2;await tools.replace_many({edits,apply:true})",
+      /Too few matches for edit 1 in rename-scope\/first\.js\. Expected 2, found 1\. No files changed\./)
+    assert.equal(await readFile(join(workspace, folderName, 'first.js'), 'utf8'), 'const current = activeLegacy()\n')
+    assert.match(await run(parent, literal + "inspect(await tools.replace_many({edits}))"), /Preview only[\s\S]*1: const current = activeLegacy\(\)/)
+    const verified = await run(parent, literal + "inspect(await tools.replace_many({edits,apply:true,test:'Write-Output 42'}))")
+    assert.match(verified, /Reused plan[\s\S]*passed .*exit 0/)
+    assert.equal(verified.includes('Readback before test:'), config?.outputDenoise !== false)
+    if (config?.outputDenoise !== false) assert.match(verified, /1: const current = 42/)
+    const around = await run(parent, "inspect(await tools.grep_context({pattern:'renamed',path:'first.js',before:1,after:1}))")
+    assert.equal(around.includes('returned hits checked'), config?.outputDenoise !== false)
+    if (config?.outputDenoise !== false) assert.match(around, />1: const renamed = demoLegacy\(\)[\s\S]*next 2: export \{ renamed \}/)
     assert.equal(await readFile(join(workspace, folderName, 'first.js'), 'utf8'), 'const current = 42\n')
     await writeFile(join(workspace, 'receipt.txt'), 'old')
     const receipt = await run(parent, "await tools.replace_many({edits:[{path:'receipt.txt',from:'old',to:'new'}],apply:true,test:'Write-Output verified42'})")
     assert.match(receipt, /verified42/)
+    // Exercise a zero-exit shell with an explicit launch diagnostic in stderr.
+    const diagnostic = "ResourceUnavailable: Program 'node.exe' failed to run: Access is denied."
+    await writeFile(join(workspace, 'receipt-diagnostic.cjs'), 'console.error(' + JSON.stringify(diagnostic) + ')')
+    const options = { edits: [{ path: 'receipt.txt', from: 'new', to: 'checked' }], apply: true, test: 'node receipt-diagnostic.cjs' }
+    const uncertain = await run(parent, 'await tools.replace_many(' + JSON.stringify(options) + ');inspect("other")')
+    assert.match(uncertain, /test_error \(exit 0\)[\s\S]*launch failure[\s\S]*\[stderr\][\s\S]*ResourceUnavailable:/)
+    // DSH applies a line patch and may add the final newline. Verify the
+    // edited row survived the test error without claiming byte preservation.
+    assert.match(await readFile(join(workspace, 'receipt.txt'), 'utf8'), /^checked(?:\r?\n)?$/)
     const denyTest = ctx.tools.guard(exec => exec.name === 'pwsh' ? 'nested test denied' : undefined)
     try {
       assert.match(await run(parent, literal.replace('first.js', 'second.js') +
@@ -297,7 +350,7 @@ async function verify(ctx, load, workspace, meter, config) {
     const numbered = await run(parent, "const r=await tools.read({file_path:'long.txt'}); inspect(r.lines.map(l=>l.number+': '+l.text).join('\\n')); inspect('count',r.lines.length)")
     assert.match(numbered, /numbered file omitted[\s\S]*500: record-500[\s\S]*count 500/)
     const passes = await run(parent, `const r=await tools.pwsh({description:'Produce test records',command:'1..100 | ForEach-Object { "ok $_ - test" }; "result=42"'}); inspect(r.stdout.text)`)
-    assert.match(passes, /98 passing tests omitted[\s\S]*result=42/)
+    assert.match(passes, /98 ok rows omitted[\s\S]*result=42/)
     for (let i = 0; i < 8; i++) await writeFile(join(workspace, 'copy' + i + '.txt'), rows.join('\n'))
     const readBatch = config?.codeTools === false
       ? "Promise.all(paths.map(file_path=>tools.read({file_path})))"
@@ -472,13 +525,30 @@ export async function verifyHost(project, pluginUrl) {
     await mkdir(process.env.DSH_HOME)
     await mkdir(workspace)
     const { Context } = await load('cordis')
-    for (const config of [undefined, { compactTools: false }, { codeTools: false }, { codeTools: false, outputDenoise: false },
+    const loop = new Context()
+    loop.baseUrl = pathToFileURL(project + sep).href
+    try {
+      await verifyLoop(loop, load, workspace, pluginUrl)
+    } finally {
+      await loop.fiber.dispose()
+    }
+    for (const config of [undefined, { batchGuidance: true }, { sdkHints: true }, { compactTools: false }, { codeTools: false }, { codeTools: false, outputDenoise: false },
       { outputDenoise: false }, { metrics: true }]) {
       const ctx = new Context()
       ctx.baseUrl = pathToFileURL(project + sep).href
       try {
         const meter = await boot(ctx, load, workspace, pluginUrl, config)
         await verify(ctx, load, workspace, meter, config)
+      } finally {
+        await ctx.fiber.dispose()
+      }
+    }
+    for (const standardOnly of [false, true]) {
+      const ctx = new Context()
+      ctx.baseUrl = pathToFileURL(project + sep).href
+      try {
+        const { configure } = await boot(ctx, load, workspace, pluginUrl, { sharedOutput: true }, standardOnly)
+        await verifyShared(ctx, load, workspace, configure, standardOnly)
       } finally {
         await ctx.fiber.dispose()
       }

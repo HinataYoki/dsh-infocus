@@ -1,0 +1,15 @@
+﻿arm,name,exit,bytes,stderr,renderedBytes,nodeSummary,fail,skip,todo,notice,passed,hostExit
+D,unit-triple,0,14410,0,14414,0,0,0,0,0,1,0
+D,unit-native,0,14410,0,4044,0,0,0,0,0,1,1
+D,spec-pass,0,6957,0,6961,0,0,0,0,0,1,0
+D,spec-fail,1,7774,0,7778,0,1,0,0,0,0,0
+D,spec-skip,0,6962,0,6966,0,0,1,0,0,0,0
+D,spec-todo,0,6964,0,6968,0,0,0,1,0,0,0
+D,spec-annotation,0,6975,0,6979,0,0,0,0,1,1,0
+D+,unit-triple,0,14410,0,762,1,0,0,0,0,1,0
+D+,unit-native,0,14410,0,774,1,0,0,0,0,1,1
+D+,spec-pass,0,6962,0,289,1,0,0,0,0,1,0
+D+,spec-fail,1,7779,0,7783,0,1,0,0,0,0,0
+D+,spec-skip,0,6964,0,6968,0,0,1,0,0,0,0
+D+,spec-todo,0,6961,0,6965,0,0,0,1,0,0,0
+D+,spec-annotation,0,6983,0,6987,0,0,0,0,1,1,0

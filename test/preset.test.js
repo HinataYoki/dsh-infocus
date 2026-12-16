@@ -283,3 +283,37 @@ test('the preset keeps the native registry and only enables metrics on request',
     assert.ok(!rows.some(row => row.name === provider.name))
   }
 })
+
+test('experimental SDK hints are opt-in, static and scoped to compact focus tools', async () => {
+  const rows = [{ name: registryName }, { name: filesName }]
+  const subject = fixture([preset(rows)])
+  for (const compactTools of [false, true]) for (const sdkHints of [false, true]) {
+    await registerPreset(subject.ctx, { compactTools, sdkHints })
+    const plugins = subject.definitions.at(-1).plugins
+    const sdk = plugins.find(row => row.name === sdkUrl)
+    assert.equal(!!sdk, compactTools)
+    assert.deepEqual(sdk?.config, compactTools && sdkHints ? { sdkHints: true } : undefined)
+    const helpers = plugins.find(row => row.name === codeUrl)
+    assert.equal(helpers.config.sdkHints ?? false, compactTools && sdkHints)
+    for (const row of plugins) {
+      if (row !== helpers && row !== sdk) assert.equal(row.config?.sdkHints, undefined)
+    }
+  }
+  await assert.rejects(registerPreset(subject.ctx, { sdkHints: 1 }), TypeError)
+})
+
+test('batch guidance is opt-in and does not override SDK hints or disabled helpers', async () => {
+  const rows = [{ name: registryName }, { name: filesName }]
+  const subject = fixture([preset(rows)])
+  for (const opts of [{}, { codeTools: false }, { sdkHints: true }, { compactTools: false }]) {
+    await registerPreset(subject.ctx, { batchGuidance:true, ...opts })
+    const plugins = subject.definitions.at(-1).plugins
+    const sdk = plugins.find(row => row.name === sdkUrl)
+    assert.equal(!!sdk, opts.compactTools !== false)
+    assert.equal(sdk?.config?.batchGuidance === true,
+      opts.compactTools !== false && opts.codeTools !== false && !opts.sdkHints)
+    assert.equal(!!sdk?.config?.sdkHints, !!opts.sdkHints)
+    for (const row of plugins) if (row !== sdk) assert.equal(row.config?.batchGuidance, undefined)
+  }
+  await assert.rejects(registerPreset(subject.ctx, { batchGuidance: 'true' }), TypeError)
+})

@@ -9,7 +9,7 @@ const manifest = JSON.parse(await read('package.json'))
 
 test('the package contains the runtime, bundle entry, user guide and license', async () => {
   assert.equal(manifest.name, 'dsh-infocus')
-  assert.equal(manifest.version, '0.1.1')
+  assert.equal(manifest.version, '0.1.5')
   assert.equal(manifest.license, 'MIT')
   assert.match(await read('LICENSE'), /MIT License/)
   assert.deepEqual(manifest.files, ['src/*.js', 'cordis.patch.yml', 'README.md', 'LICENSE'])
@@ -19,8 +19,8 @@ test('the package contains the runtime, bundle entry, user guide and license', a
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
   assert.match(await read(manifest.dsh.bundle.patch), /name: dsh-infocus\s*$/)
   assert.deepEqual((await readdir(new URL('src/', root))).sort(), [
-    'activity.js', 'code-tools.js', 'complete.js', 'guidance.js', 'hooks.js', 'index.js', 'operations.js', 'output.js', 'plain.js', 'presentation.js',
-    'preset.js', 'reads.js', 'sdk.js', 'upstream.js', 'workflow.js',
+    'activity.js', 'code-tools.js', 'complete.js', 'evidence.js', 'guidance.js', 'hooks.js', 'index.js', 'inspections.js', 'neighbors.js', 'operations.js', 'output.js', 'plain.js', 'presentation.js',
+    'preset.js', 'reads.js', 'requests.js', 'sdk.js', 'shared.js', 'upstream.js', 'workflow.js',
   ])
 })
 
@@ -32,6 +32,8 @@ test('installation instructions and relative links work in the distributed packa
   assert.ok(guide.includes(`plugin --profile desktop add ${manifest.name}@${manifest.version} --registry=https://registry.npmjs.org`))
   assert.ok(guide.includes(`plugin --profile desktop add ${asset}`))
   assert.ok(guide.includes('plugin --profile desktop add $file --offline'))
+  assert.ok(guide.includes(`${repo}/releases/download/v${manifest.version}/SHA256SUMS.txt`))
+  assert.ok(guide.includes('Get-FileHash -Algorithm SHA256 -LiteralPath $file'))
   for (const [, link] of guide.matchAll(/\]\(([^)]+)\)/g)) {
     if (/^(?:https?:|#)/.test(link)) continue
     assert.ok(manifest.files.includes(link), `Missing from package: ${link}`)
@@ -39,25 +41,50 @@ test('installation instructions and relative links work in the distributed packa
   }
 })
 
-test('the release documents exactly the supported preset options and their defaults', async () => {
+test('guide navigation resolves in the package and points to existing project documents', async () => {
   const guide = await read('README.md')
-  const config = guide.split('## 使用与配置\n')[1].split('## 四个辅助工具\n')[0]
+  assert.equal(guide.match(/^## .+$/m)?.[0], '## 安装')
+  const toDocs = manifest.homepage.replace('#readme', '/blob/main/docs/')
+  for (const source of ['README.md', 'docs/benchmark-high.md', 'docs/tool-reference.md',
+    'docs/benchmark-go-guidance.md', 'docs/benchmark-go-selection.md', 'docs/benchmark-go-batches.md',
+    'docs/benchmark-go-release.md']) {
+    const content = await read(source)
+    for (const [, href] of content.matchAll(/\]\(([^)]+)\)/g)) {
+      if (/^https?:/.test(href) && !href.startsWith(toDocs)) continue
+      const [path, anchor] = href.split('#')
+      const target = !path ? source : path.startsWith(toDocs)
+        ? 'docs/' + path.slice(toDocs.length) : new URL(path, new URL(source, root))
+      const dest = await read(target)
+      if (!anchor) continue
+      const ids = [...dest.matchAll(/^#{1,6} (.+)$/gm)].map(m => m[1].toLowerCase().replaceAll(' ', '-'))
+      assert.ok(ids.includes(anchor), `${source} has a broken anchor: ${href}`)
+    }
+  }
+})
+
+test('the guide documents exactly the supported preset options and their defaults', async () => {
+  const guide = await read('README.md')
+  const config = guide.split('## 使用与配置\n')[1].split('\n## 卸载\n')[0]
   const options = [...config.matchAll(/^\| `(\w+)` \| `(true|false)` \|/gm)]
-  assert.equal(options.length, 5)
+  assert.deepEqual(options.map(m => m[1]), Object.keys(defaults))
   assert.deepEqual(Object.fromEntries(options.map(([, key, value]) => [key, value === 'true'])), defaults)
   assert.deepEqual(options.slice(0, 2).map(m => m[1]), ['compactTools', 'codeTools'])
 })
 
 test('the public benchmark matches the paired high-effort results', async () => {
   const guide = await read('README.md')
-  assert.equal(guide.match(/^## .+$/m)?.[0], '## Benchmark')
-  const summary = guide.split('## Benchmark\n')[1].split('<details>')[0]
+  const archive = await read('docs/benchmark-high.md')
+  assert.ok(guide.includes('/docs/benchmark-high.md'))
+  const archiveVersion = '0.1.1'
+  assert.ok(archive.startsWith('# InFocus ' + archiveVersion + ' 发布版评测'))
+  const summary = archive.split('## Benchmark\n')[1].split('<details>')[0]
   const [header, ...lines] = (await read('docs/benchmark-high.csv')).trimEnd().split('\n')
+  assert.equal(lines.length, 400)
   const keys = header.split(',')
   const cases = new Set()
   const groups = new Map()
   const presets = new Map([
-    ['dsh-infocus/focus_ptc', `**InFocus ${manifest.version}**`],
+    ['dsh-infocus/focus_ptc', `**InFocus ${archiveVersion}**`],
     ['deepseek-harness/standard', '原生 Standard'],
     ['deepseek-harness/ptc', '原生 PTC'],
     ['dsh-ops/ops-ptc', 'OPS 0.5.8'],
@@ -81,7 +108,7 @@ test('the public benchmark matches the paired high-effort results', async () => 
     const id = [row.model, preset, row.suite, row.task].join('/')
     assert.ok(!cases.has(id), id)
     cases.add(id)
-    if (row.package === manifest.name) assert.equal(row.version, manifest.version)
+    if (row.package === manifest.name) assert.equal(row.version, archiveVersion)
     if (row.suite !== 'public') continue
     const group = preset + '/' + row.model
     const results = groups.get(group) ?? []
@@ -105,9 +132,18 @@ test('the public benchmark matches the paired high-effort results', async () => 
     const line = `| ${cells.join(' | ')} |`
     assert.ok(summary.includes(line), line)
   }
+  const scores = model => ['dsh-infocus/focus_ptc', 'deepseek-harness/ptc'].map(preset =>
+    groups.get(preset + '/' + model).filter(row => row.passed === '1').length + '/8')
+  const [ds, ptcDs] = scores(models[0])
+  const [glm, ptcGlm] = scores(models[1])
+  assert.ok(guide.includes(`DeepSeek 上通过 ${ds}，官方 PTC 为 ${ptcDs}。在 GLM 上分别为 ${glm} 和 ${ptcGlm}`))
 })
 
-for (const file of ['README.md', 'docs/benchmark-max.md']) test(file + ' tables and details are balanced', async () => {
+const guides = ['README.md', 'docs/tool-reference.md', 'docs/benchmark-high.md', 'docs/benchmark-max.md', 'docs/context-cache-audit.md',
+  'docs/benchmark-go.md', 'docs/benchmark-go-reverse.md', 'docs/benchmark-go-focus.md', 'docs/benchmark-go-shared.md',
+  'docs/benchmark-go-receipts.md', 'docs/benchmark-go-guidance.md', 'docs/benchmark-go-selection.md', 'docs/benchmark-go-batches.md',
+  'docs/benchmark-go-release.md']
+for (const file of guides) test(file + ' tables and details are balanced', async () => {
   const guide = await read(file)
   let columns
   let tables = 0

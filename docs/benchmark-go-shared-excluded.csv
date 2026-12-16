@@ -1,0 +1,5 @@
+stage,task,preset,shared,attempt,cause,requests,usageReported,uncached,cached,cacheWrite,output,total
+F,pilot,standard,1,1,spawn-EPERM,5,5,46976,12800,0,1042,60818
+F,pilot,standard,0,1,spawn-EPERM,5,5,3809,56320,0,1139,61268
+F,pilot,ptc,0,1,spawn-EPERM,5,5,18930,73728,0,1408,94066
+F,migration,ptc,1,1,overload-429,2,1,15909,512,0,157,16578

@@ -232,3 +232,32 @@ test('long shell excerpts locate diagnostics after zero counts and ANSI escapes'
     assert.ok(result.isWellFormed())
   }
 })
+
+test('short pwsh receipts disclose process exit only for complete unmodified foreground output', () => {
+  const stream = text => ({ text, truncated: false })
+  const value = { kind: 'foreground', exitCode: 0, signal: null, timedOut: false, aborted: false,
+    stdout: stream('ok\r\n'), stderr: stream('') }
+  const block = text => [{ type: 'text', text, metadata: 'keep' }]
+  const original = block(value.stdout.text)
+  const show = (change, blocks = original) => compactBlocks('pwsh', {}, { ...value, ...change }, blocks)
+  assert.deepEqual(show({}), block('ok\r\n[exit code: 0]'))
+  assert.deepEqual(original, block(value.stdout.text))
+  assert.deepEqual(show({ stdout: stream('') }, block('(no output)')), block('(no output)\n[exit code: 0]'))
+  assert.deepEqual(show({ stdout: stream('done') }, block('done')), block('done\n[exit code: 0]'))
+  for (const change of [
+    { kind: 'background' }, { kind: 'promoted' }, { exitCode: 3 }, { exitCode: null },
+    { signal: 'TERM' }, { timedOut: true }, { aborted: true }, { cancelled: true },
+    { sandbox: { denied: true } }, { sandbox: { runnerFailed: true } }, { stopped: 'user' },
+    { stdout: { ...value.stdout, truncated: true } }, { stdout: { ...value.stdout, spillPath: 'out' } },
+    { stdout: { text: value.stdout.text } }, { stderr: stream('warning') },
+    { stderr: { ...value.stderr, truncated: true } }, { truncated: true }, { incomplete: '' },
+  ]) assert.equal(show(change), original)
+  for (const text of ['other', 'ok\r\n[exit code: 0]', 'ok\r\n[policy notice]']) {
+    const blocks = block(text)
+    assert.equal(show({}, blocks), blocks)
+  }
+  const full = block('a'.repeat(4094))
+  assert.equal(show({ stdout: stream(full[0].text) }, full), full)
+  assert.equal(compactBlocks('pwsh', {}, value, original, false), original)
+  assert.equal(compactBlocks('bash', {}, value, original), original)
+})

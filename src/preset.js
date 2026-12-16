@@ -31,9 +31,15 @@ function scopedPlugins(plugins, options) {
   if (options.codeTools && plugins.some(hasReads)) {
     const search = plugins.some(row => row.name === '@deepseek-ai/dsh-tool-fs-search' && !row.disabled)
     const patch = plugins.some(row => hasReads(row) && (row.config?.applyPatch ?? row.config?.edit) !== false)
-    rows.push({ name: new URL('./code-tools.js', import.meta.url).href, config: { search, patch } })
+    rows.push({ name: new URL('./code-tools.js', import.meta.url).href,
+      config: { search, patch, ...(!options.outputDenoise && { outputDenoise: false }),
+        ...(options.compactTools && options.sdkHints ? { sdkHints: true } : {}) } })
   }
-  if (options.compactTools) rows.push({ name: new URL('./sdk.js', import.meta.url).href })
+  if (options.compactTools) {
+    const config = options.sdkHints ? { sdkHints: true } :
+      options.batchGuidance && options.codeTools ? { batchGuidance: true } : undefined
+    rows.push({ name: new URL('./sdk.js', import.meta.url).href, ...(config && { config }) })
+  }
   rows.push({ name: new URL('./guidance.js', import.meta.url).href })
   const hooks = { ...(options.outputDenoise && { outputDenoise: true }),
     ...(options.metrics && { metrics: true }) }
@@ -43,13 +49,15 @@ function scopedPlugins(plugins, options) {
 
 export async function registerPreset(ctx, config = {}) {
   const options = settings(config)
+  const shared = options.sharedOutput && options.outputDenoise
+  if (shared) (await import('./shared.js')).listen(ctx, options.metrics)
   const registration = ctx.inject(['agentPresets', 'loader'], async owner => {
     const entries = Array.from(owner.get('loader').entries())
     const preset = entries.find(({ options, disabled }) =>
       !disabled && options.name === '@deepseek-ai/dsh-agent-preset' && options.config?.id === 'ptc')
     const plugins = preset?.options.config.plugins
     if (!Array.isArray(plugins) || !plugins.some(row => row.name === registry && row.disabled !== true)) {
-      owner.logger.warn('InFocus requires the official PTC preset in this profile.')
+      if (!shared) owner.logger.warn('InFocus requires the official PTC preset in this profile.')
       return
     }
     return owner.get('agentPresets').register({
@@ -68,7 +76,7 @@ const optional = new Map([
 ])
 
 export const defaults = Object.freeze({ compactTools: true, codeTools: true, outputDenoise: true,
-  executionCompat: true, metrics: false })
+  executionCompat: true, metrics: false, sharedOutput: false, sdkHints: false, batchGuidance: false })
 
 function settings(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('Expected InFocus options')

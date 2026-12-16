@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { apply, isInternal } from '../src/code-tools.js'
+import { apply, isInternal, originalLines } from '../src/code-tools.js'
 import { readFiles, searchContext, batchRead, rename, change } from '../src/operations.js'
 
 const planRename = (args, call) => rename({ ...args, include_patch: true }, call)
@@ -114,7 +114,7 @@ test('rename previews by default and verifies changed and untouched candidate li
     if (mode === 'apply' || mode === 'preview') {
       const value = await execute
       assert.deepEqual(value, { status: mode === 'preview' ? 'preview' : 'verified',
-        checked: mode === 'preview' ? 0 : 2, ...(mode === 'apply' ? { remaining: 0 } : {}), total: 2, changes: [{ path: 'a.js', numbers: [1] }] })
+        checked: mode === 'preview' ? 0 : 2, ...(mode === 'apply' ? { remaining: 0 } : {}), total: 2, changes: [{ path: 'a.js', numbers: [1], ...(mode === 'preview' ? { before: ['task(task)'] } : {}) }] })
     } else await assert.rejects(execute, /Rename not verified/)
     assert.equal(writes, mode === 'preview' ? 0 : 1)
   }
@@ -449,4 +449,231 @@ test('patch details require explicit preview and cannot be combined with writes'
     assert.doesNotMatch(rendered, /Begin Patch/)
     await assert.rejects(run({ ...args, include_patch: true, apply: true }, read), /preview only/)
   }
+})
+
+test('small previews return numbered original lines from the same read without changing cached plans', async () => {
+  const source = {
+    'a.js': ['const item = 1', '  // item', 'const itemLegacy = 2', 'item + item'],
+    'b.js': ['plain', '  const text = "item"'],
+  }
+  const reads = []
+  const call = Object.assign(async (name, { file_path: path }) => {
+    assert.equal(name, 'read')
+    reads.push(path)
+    return { path, totalLines: source[path].length, lines: source[path].map((text, i) => ({ number: i + 1, text })) }
+  }, { agent: {} })
+  const args = { paths: Object.keys(source), from: 'item', to: 'entry', test: 'must not run' }
+  const a = await rename(args, call)
+  assert.equal(a.total, 5)
+  assert.deepEqual(a.changes, [
+    { path: 'a.js', numbers: [1, 2, 4], before: [source['a.js'][0], source['a.js'][1], source['a.js'][3]] },
+    { path: 'b.js', numbers: [2], before: [source['b.js'][1]] },
+  ])
+  const render = value => toolsFixture().rename_identifier.output.render(args, value)[0].text
+  assert.match(render(a), /Original lines:\na\.js\n1: const item = 1\n2:   \/\/ item\n4: item \+ item\nb\.js\n2:   const text = "item"$/)
+  assert.deepEqual(reads, args.paths)
+  a.changes[0].before[0] = 'altered by caller'
+  const b = await rename(args, call)
+  assert.equal(b.reused, true)
+  assert.equal(b.changes[0].before[0], 'const item = 1')
+  const detail = await rename({ ...args, include_patch: true }, call)
+  assert.equal(detail.reused, true)
+  assert.ok(detail.input.includes('+entry + entry'))
+  assert.ok(detail.changes.every(c => !Object.hasOwn(c, 'before')))
+  assert.doesNotMatch(render(detail), /Original lines|altered by caller/)
+  source['b.js'][1] = 'item // ' + '界'.repeat(500)
+  const large = await rename(args, call)
+  assert.ok(large.changes.every(c => !Object.hasOwn(c, 'before')))
+  assert.doesNotMatch(render(large), /Original lines|const item|界/)
+  assert.match(render(large), /a\.js: 1, 2, 4\nb\.js: 2/)
+})
+
+test('literal failures identify the precise ordered edit and never expose the matched source or write', async () => {
+  const read = async (name, { file_path: path }) => {
+    assert.equal(name, 'read')
+    return { path, totalLines: 1, lines: [{ number: 1, text: 'private original + original + original' }] }
+  }
+  const item = { path: 'b.txt', from: 'original', to: 'changed', count: 3 }
+  const first = { ...item, path: 'a.txt' }
+  for (const [edits, reason] of [
+    [[first, { ...item, count: 4 }], /Too few matches for edit 2 in b\.txt\. Expected 4, found 3\./],
+    [[first, { ...item, count: 1 }], /Too many matches for edit 2 in b\.txt\. Expected 1, found at least 2\./],
+    [[item, item], /Too few matches for edit 2 in b\.txt\. Expected 3, found 0\./],
+  ]) {
+    await assert.rejects(change({ edits, apply: true, test: 'must not run' }, read), error => {
+      assert.match(error.message, reason)
+      assert.match(error.message, /No files changed/)
+      assert.doesNotMatch(error.message, /private|original/)
+      return true
+    })
+  }
+  const chain = await change({ edits: [item, { ...item, from: 'changed', to: 'again' }] }, read)
+  assert.equal(chain.total, 6)
+  assert.deepEqual(chain.changes[0].before, ['private original + original + original'])
+})
+
+test('default previews attach original lines to the exact host display while preserving the previous program schema', async () => {
+  const definition = { name:'read', parameters:{}, description:'read',
+    output: { render: () => [{ type:'text', text:'accepted' }] } }
+  const root = {
+    binding: name => name === 'read' ? definition : undefined,
+    pipeline: {
+      prepare: args => ({ kind:'dispatch', exec:{ ...args, definition } }),
+      dispatch: () => ({}),
+      complete: () => ({ value:page(), content:definition.output.render() }),
+    },
+  }
+  for (const sdkHints of [false,true]) {
+    const all = {}
+    apply({ tools:{ register(tool) { all[tool.name] = tool }, selectRoot: () => root } }, { search:true, sdkHints })
+    for (const [name,args] of [
+      ['replace_many',{ edits:[{ path:'f', from:'two', to:'updated' }] }],
+      ['rename_identifier',{ paths:['f'], from:'two', to:'updated' }],
+    ]) {
+      const binding = all[name]
+      const fields = binding.output.schema.properties.changes.items.properties
+      assert.equal(Object.hasOwn(fields,'before'),sdkHints)
+      const controller = new AbortController()
+      const exec = { agent:{ session:{} }, parent:{ token:Symbol() }, signal:controller.signal, toolStep:{},
+        callId:'preview', rootCallId:'root' }
+      const value = await binding.execute(args,exec)
+      const content = binding.output.render(args,value)
+      const view = { value:structuredClone(value), content }
+      assert.equal(value.status,'preview')
+      assert.equal(Object.hasOwn(value.changes[0],'before'),sdkHints)
+      assert.equal(originalLines({ ...exec },view),undefined)
+      const shown = originalLines(exec,view) ?? content
+      assert.match(shown[0].text,/Original lines:\nf\n2: target two/)
+      assert.equal(originalLines(exec,view),undefined)
+      if (sdkHints) assert.deepEqual(value.changes[0].before,['target two'])
+      else {
+        assert.doesNotMatch(JSON.stringify(value),/target two/)
+        assert.doesNotMatch(content[0].text,/Original lines|target two/)
+        for (const kind of ['filtered','changed','error','remote','metadata']) {
+          const next = { ...exec, agent:{ session:{} } }
+          const current = await binding.execute(args,next)
+          const sample = { value:current, content:binding.output.render(args,current) }
+          if (kind === 'changed') current.changes[0].numbers[0] = 7
+          if (kind === 'filtered') sample.content[0].text = 'filtered'
+          if (kind === 'metadata') sample.content[0].hidden = true
+          if (kind === 'error') sample.isError = true
+          if (kind === 'remote') next.host = 'remote'
+          assert.equal(originalLines(next,sample),undefined)
+          assert.equal(originalLines(next,view),undefined)
+        }
+      }
+    }
+  }
+})
+
+test('one-line contexts associate immediate neighbors with the exact hit, including file boundaries', async () => {
+  const data = ['hit-1', '', 'hit-2', '  tail ', 'hit-3']
+  const hits = [1,3,5].map(n => ({ path: 'f', lineNumber:n, line:data[n-1] }))
+  const args = { pattern:'hit', before:1, after:1 }
+  const result = await searchContext(args, async (name, q) => {
+    if (name === 'grep') return { matches:hits }
+    return { path:'f', totalLines:5, offset:q.offset,
+      lines:data.map((text,i) => ({ number:i+1, text })) }
+  })
+  const original = structuredClone(result)
+  const render = (value, settings = args) => toolsFixture().grep_context.output.render(settings, value)[0].text
+  const full = render(result)
+  assert.match(full, /All 3 returned hits checked/)
+  assert.ok(full.includes('>1: hit-1\n  prev: [start of file]\n  next 2: \n'))
+  assert.ok(full.includes('>3: hit-2\n  prev 2: \n  next 4:   tail \n'))
+  assert.ok(full.endsWith('>5: hit-3\n  prev 4:   tail \n  next: [end of file]'))
+  assert.deepEqual(result, original)
+  for (const value of [{ ...result, incomplete:'partial' }, { ...result, total:7 }]) {
+    assert.doesNotMatch(render(value), /returned hits checked/)
+  }
+  assert.match(render({ ...result, incomplete:'partial' }), /Incomplete search/)
+  assert.doesNotMatch(render(result, { ...args, max_matches: 200 }), /returned hits checked/)
+  const oversized = structuredClone(result)
+  oversized.windows[0].lines[1] = '字'.repeat(970)
+  assert.doesNotMatch(render(oversized), /returned hits checked/)
+  assert.ok(Buffer.byteLength(render(oversized)) <= 4096)
+  const tools = {}
+  apply({ tools:{ register(t){ tools[t.name] = t } } }, { search:true, outputDenoise:false })
+  assert.doesNotMatch(tools.grep_context.output.render(args, result)[0].text, /returned hits checked/)
+})
+
+async function verifiedDisplay(name, { sdkHints = false, outputDenoise = true, test = true,
+  exitCode = 0, long = false, wrong = false } = {}) {
+  const source = ['first untouched', 'key = old' + (long ? ' '.repeat(1700) : ''), 'other']
+  const calls = []
+  const definitions = Object.fromEntries(['read', 'apply_patch', 'pwsh'].map(name =>
+    [name, { name, parameters:{}, description:name, output:{ render:() => [{ type:'text', text:'accepted' }] } }]))
+  const root = {
+    binding:name => definitions[name],
+    pipeline:{
+      prepare:args => ({ kind:'dispatch', exec:{ ...args, definition:definitions[args.name] } }),
+      dispatch:() => ({}),
+      complete:({ name }) => {
+        calls.push(name)
+        let value
+        if (name === 'read') value = { path:'f', totalLines:3, offset:1,
+          lines:source.map((text, i) => ({ number:i+1, text })) }
+        if (name === 'apply_patch') {
+          source[1] = source[1].replace('old', wrong ? 'wrong' : 'updated')
+          value = { phase:'commit', cancelled:false, operations:[{ kind:'update', path:'f', status:'completed' }] }
+        }
+        if (name === 'pwsh') {
+          // A test is allowed to change the files after the readback.
+          source[1] = 'written by test'
+          value = { kind:'foreground', exitCode, signal:null, timedOut:false, aborted:false,
+            stdout:{ text:'CHECKED', truncated:false }, stderr:{ text:'', truncated:false } }
+        }
+        return { value, content:definitions[name].output.render() }
+      },
+    },
+  }
+  const tools = {}
+  apply({ tools:{ register(t){tools[t.name] = t}, selectRoot:() => root } }, { search:true, sdkHints, outputDenoise })
+  const config = name === 'rename_identifier' ? { paths:['f'], from:'old', to:'updated' }
+    : { edits:[{ path:'f', from:'old', to:'updated' }] }
+  const args = { ...config, apply:true, ...(test && { test:'node check.cjs' }) }
+  const exec = { agent:{ session:{} }, parent:{ token:Symbol() }, signal:new AbortController().signal,
+    name, arguments:args, toolStep:{}, callId:'apply', rootCallId:'root' }
+  const tool = tools[name]
+  const value = await tool.execute(args,exec)
+  const content = tool.output.render(args,value)
+  return { value, content, exec, calls }
+}
+
+test('verified receipts expose a complete numbered readback without an extra call or a new return field', async () => {
+  for (const name of ['rename_identifier','replace_many']) for (const sdkHints of [false,true]) {
+    for (const test of [false,true]) {
+      const { value, content, exec, calls } = await verifiedDisplay(name, { sdkHints, test })
+      assert.deepEqual(calls, ['read','apply_patch','read',...(test ? ['pwsh'] : [])])
+      assert.deepEqual(value.changes, [{ path:'f', numbers:[2] }])
+      const rendered = originalLines(exec,{ value:structuredClone(value), content })[0].text
+      assert.match(rendered, /all changed lines below, other text lines unchanged\.\nf\n2: key = updated/)
+      assert.doesNotMatch(rendered, /first untouched|written by test/)
+      if (test) {
+        assert.match(rendered, /passed \(exit 0\).*node check.cjs/)
+        assert.match(rendered, /CHECKED[\s\S]*Readback before test/)
+      } else assert.match(rendered, /No test run/)
+      assert.equal(originalLines(exec,{ value, content }), undefined)
+    }
+  }
+})
+
+test('readback details are all-or-nothing and cannot supersede host decisions or test failures', async () => {
+  const run = options => verifiedDisplay('replace_many', options)
+  for (const options of [{ outputDenoise:false }, { long:true }, { exitCode:1 }]) {
+    const { value, content, exec } = await run(options)
+    assert.equal(originalLines(exec,{ value, content }), undefined)
+    if (options.exitCode) assert.match(content[0].text, /test_failed.*exit 1/)
+  }
+  for (const kind of ['error','changed','filtered','remote','metadata']) {
+    const { value, content, exec } = await run()
+    const result = { value, content }
+    if (kind === 'error') result.isError = true
+    if (kind === 'filtered') content[0].text = 'filtered'
+    if (kind === 'changed') value.changes[0].numbers[0]++
+    if (kind === 'remote') exec.parent.host = 'remote'
+    if (kind === 'metadata') content[0].private = true
+    assert.equal(originalLines(exec,result), undefined)
+  }
+  await assert.rejects(run({ wrong:true }), /not verified.*Text mismatch/)
 })
